@@ -27,7 +27,10 @@ class CopyArkMessage : BaseSwitchHookItem() {
     companion object {
         private const val TAG = "CopyArkMessage"
         private const val SP_KEY = "copy_ark_message"
-        private const val COPY_BUTTON_ID = 0x293284
+        // View.setTag(int,Object) 要求 key 的最高字节 >= 2（应用内资源 id 段），
+        // 原来的 0x293284 最高字节为 0，每次都会抛 IllegalArgumentException；
+        // 用 0x02 段既不触发校验，也不会和宿主/模块的真实资源 id 撞号
+        private const val COPY_BUTTON_ID = 0x02293284
         private const val AIO_MSG_ITEM_CLASS = "com.tencent.mobileqq.aio.msg.AIOMsgItem"
 
         /** 按 VB 的 Class 缓存 AIOMsgItem 字段（视图复用同一 Class，命中后 O(1)） */

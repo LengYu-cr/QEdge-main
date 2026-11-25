@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.Color
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.ModuleConfig
 
-private val LightColorScheme = lightColorScheme(
+internal val LightColorScheme = lightColorScheme(
     primary = AccentBlue, onPrimary = Color.White,
     secondary = AccentGreen, onSecondary = Color.White,
     background = LightBackground, onBackground = LightTextPrimary,
@@ -22,7 +22,7 @@ private val LightColorScheme = lightColorScheme(
     error = AccentRed, onError = Color.White
 )
 
-private val DarkColorScheme = darkColorScheme(
+internal val DarkColorScheme = darkColorScheme(
     primary = AccentBlue, onPrimary = Color.White,
     secondary = AccentGreenDark, onSecondary = Color.White,
     background = DarkBackground, onBackground = DarkTextPrimary,

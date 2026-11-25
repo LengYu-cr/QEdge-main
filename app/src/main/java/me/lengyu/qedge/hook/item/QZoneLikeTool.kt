@@ -1,5 +1,6 @@
 package me.lengyu.qedge.hook.item
 
+import android.graphics.BitmapFactory
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
 import me.lengyu.qedge.utils.dexkit.DexKitTask
@@ -22,6 +23,31 @@ import java.net.URLEncoder
 object QZoneLikeTool : DexKitTask {
 
     const val TAG = "QZoneLikeTool"
+
+    /** 未配置自定义配图时使用的默认图片直链 */
+    const val DEFAULT_CHECKIN_IMAGE =
+        "https://sfile.chatglm.cn/chatglm4/0696bf9d-97f7-4cd3-85ee-176f4123ead3.jpg"
+
+    /** 只读图片头取宽高（inJustDecodeBounds），失败时返回默认尺寸，避免签到被宽高异常打断 */
+    private fun imageSize(url: String): Pair<Int, Int> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeStream(conn.inputStream, null, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight
+            else 1080 to 1440
+        } catch (t: Throwable) {
+            LogUtils.e(TAG, "imageSize failed: ${t.message}")
+            1080 to 1440
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
 
     fun hookLike() {
     }
@@ -200,9 +226,13 @@ object QZoneLikeTool : DexKitTask {
      * 空间等级签到（等级加速类）
      * 接口来源：h5.qzone.qq.com publishDiyMood/publishmood（小程序入口的每日签到模板）
      * @param content 签到自定义文字，默认 "123" 可改
+     * @param imageUrl 配图直链，留空使用内置默认图片；本地路径无意义，必须是可直接访问的 http(s) 地址
      * @return (是否成功, 签到说说 tid)
      */
-    fun qzoneClockIn(content: String = "QEdge每日空间签到"): Pair<Boolean, String> {
+    fun qzoneClockIn(
+        content: String = "QEdge每日空间签到",
+        imageUrl: String = ""
+    ): Pair<Boolean, String> {
         return runCatching {
             val cookieUin = QQCurrentEnv.getCookieUin() ?: return@runCatching (false to "")
             val uin = QQCurrentEnv.getCurrentUin() ?: return@runCatching (false to "")
@@ -213,11 +243,15 @@ object QZoneLikeTool : DexKitTask {
             val t = System.currentTimeMillis()
             val checkinfall = """{"uuid":"$t","id":"union_${t}_$uin","desc":"","cover_url":"","cover_width":0,"cover_height":0,"location":"","material_id":"13||1102","material_cate_1":"13","material_cate_2":"","from":"miniprogram","adId":"randomsignin"}"""
             val eventTags = "${uin}_QEdge_每日签到"
-            val richvalList = "aurl=https%3A%2F%2Fsfile.chatglm.cn%2Fchatglm4%2F0696bf9d-97f7-4cd3-85ee-176f4123ead3.jpg" +
-                "&murl=https%3A%2F%2Fsfile.chatglm.cn%2Fchatglm4%2F0696bf9d-97f7-4cd3-85ee-176f4123ead3.jpg" +
-                "&m_width=2916&m_length=2187" +
-                "&burl=https%3A%2F%2Fsfile.chatglm.cn%2Fchatglm4%2F0696bf9d-97f7-4cd3-85ee-176f4123ead3.jpg" +
-                "&b_width=2916&b_length=2187" +
+            // 自定义配图只保存直链，宽高在签到前按图片头解析；解析失败用默认尺寸兜底
+            val picUrl = imageUrl.ifBlank { DEFAULT_CHECKIN_IMAGE }
+            val (picW, picH) = if (imageUrl.isBlank()) 2916 to 2187 else imageSize(imageUrl)
+            val encodedPic = URLEncoder.encode(picUrl, "UTF-8")
+            val richvalList = "aurl=$encodedPic" +
+                "&murl=$encodedPic" +
+                "&m_width=$picW&m_length=$picH" +
+                "&burl=$encodedPic" +
+                "&b_width=$picW&b_length=$picH" +
                 "&pic_type=1000&templateId=1&who=2"
 
             val safeContent = content.replace("\\", "\\\\").replace("\"", "\\\"")

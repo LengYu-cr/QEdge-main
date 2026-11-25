@@ -1,19 +1,16 @@
 package me.lengyu.qedge.coldrain.features;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.URL;
 import java.net.URLConnection;
-import java.net.URLEncoder;
 
 import me.lengyu.qedge.coldrain.ColdRainCore;
 import me.lengyu.qedge.coldrain.ColdRainFeature;
 import me.lengyu.qedge.common.ModuleScope;
 import me.lengyu.qedge.plugin.bean.MsgData;
-import me.lengyu.qedge.utils.HttpUtils;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.utils.qq.QQCurrentEnv;
 import me.lengyu.qedge.utils.qq.CookieTool;
@@ -25,14 +22,10 @@ import me.lengyu.qedge.utils.qq.FriendTool;
  */
 public class QueryFeature implements ColdRainFeature {
 
-    private static final String MY_WEB = "https://api.yuafeng.cn/API/ly/";
-
     @Override
     public boolean shouldHandle(MsgData msgData) {
         String text = msgData.msg.trim();
         return text.equals("查询系统") ||
-            text.matches("查Q音[0-9]+") ||
-            text.startsWith("查Q音@") ||
             text.matches("查QID[0-9]+") ||
             text.startsWith("查QID@") ||
             text.matches("查达人[0-9]+") ||
@@ -60,7 +53,7 @@ public class QueryFeature implements ColdRainFeature {
             } else {
                 enabled = core.isFeatureEnabled("feature_query");
             }
-            String menu = "查询系统:\n查Q音@QQ/+QQ\n查访客/任务@QQ/+QQ\n查达人/等级@QQ/+QQ\n查QID/信息@QQ/+QQ\n查询信息@QQ/+QQ\n\n状态(" + (enabled ? "开" : "关") + ")";
+            String menu = "查询系统:\n查访客/任务@QQ/+QQ\n查达人/等级@QQ/+QQ\n查QID/信息@QQ/+QQ\n查询信息@QQ/+QQ\n\n状态(" + (enabled ? "开" : "关") + ")";
             core.reply(msgData, menu);
             return;
         }
@@ -69,8 +62,7 @@ public class QueryFeature implements ColdRainFeature {
         if (msgData.atList != null && !msgData.atList.isEmpty()) {
             uin = msgData.atList.get(0);
         } else {
-            if (text.matches("查Q音[0-9]+")) uin = text.substring(3);
-            else if (text.matches("查QID[0-9]+")) uin = text.substring(4);
+            if (text.matches("查QID[0-9]+")) uin = text.substring(4);
             else if (text.matches("查达人[0-9]+")) uin = text.substring(3);
             else if (text.matches("查等级[0-9]+")) uin = text.substring(3);
             else if (text.matches("查询信息[0-9]+")) uin = text.substring(4);
@@ -92,9 +84,7 @@ public class QueryFeature implements ColdRainFeature {
         final MsgData finalMsg = msgData;
         ModuleScope.launchIOJava("QueryFeature", () -> {
                 try {
-                    if (text.startsWith("查Q音")) {
-                        queryQMusic(finalUin, finalMsg, core);
-                    } else if (text.startsWith("查QID")) {
+                    if (text.startsWith("查QID")) {
                         queryQID(finalUin, finalMsg, core);
                     } else if (text.startsWith("查达人")) {
                         queryDaren(finalUin, finalMsg, core);
@@ -113,55 +103,6 @@ public class QueryFeature implements ColdRainFeature {
                     core.reply(finalMsg, "查询失败: " + e.getMessage());
                 }
         });
-    }
-
-    private void queryQMusic(String uin, MsgData msgData, ColdRainCore core) {
-        try {
-            String url = MY_WEB + "music_cha.php?uin=" + uin;
-            String result = HttpUtils.get(url);
-            if (result == null || result.isEmpty()) {
-                core.reply(msgData, "接口出错！");
-                return;
-            }
-            JSONObject json = new JSONObject(result);
-            if (json.getInt("code") == 0) {
-                JSONObject data = json.getJSONObject("data");
-                StringBuilder sb = new StringBuilder();
-                sb.append("[pic=").append(data.getString("avatar")).append("]");
-                sb.append("\nQQ:").append(data.getString("uin"));
-                sb.append("\n昵称:").append(data.getString("name"));
-                sb.append("\n性别:").append(data.getString("gender"));
-                sb.append("\n星座:").append(data.getString("constellation"));
-                sb.append("\n粉丝:").append(data.getLong("fans_num"));
-                sb.append("\n关注:").append(data.getLong("follow_num"));
-                sb.append("\n访客:").append(data.getLong("visitor"));
-                sb.append("\n地址:").append(data.getString("ip"));
-                sb.append("\n头像修改:").append(data.getString("avatar_modify_time"));
-                String msg = HttpUtils.get(MY_WEB + "qq_music.php?uin=" + uin + "&select=%E5%A4%9A%E9%80%89");
-                if (msg != null && !msg.isEmpty()) {
-                    try {
-                        JSONObject mjson = new JSONObject(msg);
-                        if (mjson.getInt("code") == 0) {
-                            JSONArray array = mjson.getJSONArray("music_list");
-                            if (array.length() >= 1) {
-                                sb.append("\n收藏歌单列表:");
-                            }
-                            for (int i = 0; i < array.length(); i++) {
-                                JSONObject j = array.getJSONObject(i);
-                                sb.append("\n歌单:").append(j.getString("title"));
-                                sb.append("\n详情:").append(j.getString("info"));
-                                sb.append("\n歌单id:").append(j.getLong("id"));
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-                }
-                core.reply(msgData, sb.toString());
-            } else {
-                core.reply(msgData, json.getString("msg"));
-            }
-        } catch (Throwable e) {
-            core.reply(msgData, "查Q音失败: " + e.getMessage());
-        }
     }
 
     private void queryQID(String uin, MsgData msgData, ColdRainCore core) {

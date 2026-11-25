@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import com.tencent.mobileqq.data.Card;
 import com.tencent.qqnt.kernel.nativeinterface.MsgElement;
 import com.tencent.qqnt.kernel.nativeinterface.PttElement;
 import com.tencent.qqnt.kernel.nativeinterface.ArkElement;
@@ -18,9 +19,7 @@ import com.tencent.qqnt.msg.api.impl.MsgUtilApiImpl;
 import com.tencent.qqnt.kernel.nativeinterface.MarkdownElement;
 import com.tencent.mobileqq.paiyipai.PaiYiPaiHandler;
 import com.tencent.mobileqq.app.CardHandler;
-import com.tencent.mobileqq.qroute.QRoute;
 import com.tencent.mobileqq.ptt.impl.QQRecorderUtilsImpl;
-import com.tencent.qqnt.kernel.nativeinterface.IForwardOperateCallback;
 import me.lengyu.qedge.utils.HttpUtils;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.utils.ReflectUtils;
@@ -82,9 +81,9 @@ public class MsgTool {
         sendMsgInternal(makeContact(peerUin, chatType), elements);
     }
 
-    public static void sendMsgInternal(Contact contact, ArrayList<MsgElement> elements) {
+    public static boolean sendMsgInternal(Contact contact, ArrayList<MsgElement> elements) {
         if (elements == null || elements.isEmpty()) {
-            return;
+            return false;
         }
         try {
             Object msgService = getMsgServiceViaReflection();
@@ -98,45 +97,42 @@ public class MsgTool {
             Method sendMsgMethod = ReflectUtils.findMethod(msgService.getClass(), "sendMsg", 5);
             if (sendMsgMethod != null) {
                 sendMsgMethod.invoke(msgService, msgId, contact, elements, attributeMap, null);
+                return true;
             } else {
                 sendMsgMethod = ReflectUtils.findMethod(msgService.getClass(), "sendMsg", 3);
                 if (sendMsgMethod != null) {
                     sendMsgMethod.invoke(msgService, contact, elements, null);
+                    return true;
                 } else {
                     LogUtils.e("MsgTool", "[sendMsgInternal] sendMsg method not found");
+                    return false;
                 }
             }
         } catch (Throwable e) {
             LogUtils.e("MsgTool", "[sendMsgInternal] error: " + e.getMessage());
+            return false;
         }
     }
 
-    public static void forwardMsg(Contact contact, ArrayList<MsgElement> elements) {
-        if (elements == null || elements.isEmpty()) {
-            return;
-        }
+    public static void forwardMsg(Contact contact, long msgId) {
         try {
             Object msgService = getMsgServiceViaReflection();
             if (msgService == null) {
                 throw new RuntimeException("未获取到msgService");
             }
 
-            long msgId = generateMsgUniqueId(msgService, contact.chatType);
-
             java.util.ArrayList<Long> forwardIds = new java.util.ArrayList<Long>();
             forwardIds.add(msgId);
 
             java.util.ArrayList<Contact> contacts = new java.util.ArrayList<Contact>();
             contacts.add(contact);
-            
+
+            HashMap<Integer, Object> attributeMap = new HashMap<>();
+
             Method forwardMsgMethod = ReflectUtils.findMethod(msgService.getClass(), "forwardMsg", 5);
             if (forwardMsgMethod != null) {
-                forwardMsgMethod.invoke(msgService, forwardIds, contact, contacts, elements, new IForwardOperateCallback() {
-                    @Override
-                    public void onResult(int i, String str, HashMap<Long, Integer> hashMap) {
-                        LogUtils.d("MsgTool", "[forwardMsg] onResult: " + i + ", " + str + ", " + hashMap);
-                    }
-                });
+                // callback 传 null：模块里的回调实现类宿主 native 层不认识，异步回调会直接崩
+                forwardMsgMethod.invoke(msgService, forwardIds, contact, contacts, attributeMap, null);
             } else {
                 LogUtils.e("MsgTool", "[forwardMsg] forwardMsg method not found");
             }
@@ -148,21 +144,18 @@ public class MsgTool {
 
      public static Object getMsgServiceViaReflection() {
         try {
-            Object appInterface = QQCurrentEnv.getQQAppInterface();
-            if (appInterface == null) {
+            // QFun 同款链路：KernelServiceImpl.getMsgService() 拿到 api 层包装类，
+            // 它内部的 native IKernelMsgService 才是带 forwardMsg 的那个
+            Object apiMsgService = QQCurrentEnv.getKernelMsgService();
+            if (apiMsgService == null) {
                 return null;
             }
 
-            ClassLoader qqClassLoader = appInterface.getClass().getClassLoader();
-
-            Class<?> qRouteClass = qqClassLoader.loadClass("com.tencent.mobileqq.qroute.QRoute");
-            Method apiMethod = qRouteClass.getDeclaredMethod("api", Class.class);
-            apiMethod.setAccessible(true);
-
-            Class<?> iMsgServiceClass = qqClassLoader.loadClass("com.tencent.qqnt.msg.api.IMsgService");
-            Object result = apiMethod.invoke(null, iMsgServiceClass);
-
-            return result;
+            Method getServiceMethod = ReflectUtils.findMethod(apiMsgService.getClass(), "getService", 0);
+            if (getServiceMethod != null) {
+                return getServiceMethod.invoke(apiMsgService);
+            }
+            return ReflectUtils.getFieldValue(apiMsgService, "service");
         } catch (Throwable e) {
             LogUtils.e("MsgTool", "[getMsgServiceViaReflection] error: " + e.getMessage());
             return null;
@@ -171,9 +164,9 @@ public class MsgTool {
 
      public static long generateMsgUniqueId(Object msgService, int chatType) {
         try {
-            Method generateMethod = ReflectUtils.findMethod(msgService.getClass(), "generateMsgUniqueId", 1);
+            Method generateMethod = ReflectUtils.findMethod(msgService.getClass(), "generateMsgUniqueId", 2);
             if (generateMethod != null) {
-                Object result = generateMethod.invoke(msgService, chatType);
+                Object result = generateMethod.invoke(msgService, chatType, System.currentTimeMillis());
                 if (result instanceof Long) {
                     return ((Long) result).longValue();
                 }
@@ -188,48 +181,57 @@ public class MsgTool {
         sendMsgByType(peerUin, chatType, path, "pic");
     }
 
-    public static void sendPic(Contact contact, String path) {
-        sendMsgByType(contact, path, "pic");
+    public static boolean sendPic(Contact contact, String path) {
+        return sendMsgByType(contact, path, "pic");
     }
+
+    public static void sendEmotion(String peerUin, String path, int chatType) {
+        sendMsgByType(peerUin, chatType, path, "emotion");
+    }
+
+    public static boolean sendEmotion(Contact contact, String path) {
+        return sendMsgByType(contact, path, "emotion");
+    }
+
 
     public static void sendPtt(String peerUin, String path, int chatType) {
         sendMsgByType(peerUin, chatType, path, "ptt");
     }
 
-    public static void sendPtt(Contact contact, String path) {
-        sendMsgByType(contact, path, "ptt");
+    public static boolean sendPtt(Contact contact, String path) {
+        return sendMsgByType(contact, path, "ptt");
     }
 
     public static void sendCard(String peerUin, String data, int chatType) {
         sendMsgByType(peerUin, chatType, data, "ark");
     }
 
-    public static void sendCard(Contact contact, String data) {
-        sendMsgByType(contact, data, "ark");
+    public static boolean sendCard(Contact contact, String data) {
+        return sendMsgByType(contact, data, "ark");
     }
 
     public static void sendVideo(String peerUin, String path, int chatType) {
         sendMsgByType(peerUin, chatType, path, "video");
     }
 
-    public static void sendVideo(Contact contact, String path) {
-        sendMsgByType(contact, path, "video");
+    public static boolean sendVideo(Contact contact, String path) {
+        return sendMsgByType(contact, path, "video");
     }
 
     public static void sendFile(String peerUin, String path, int chatType) {
         sendMsgByType(peerUin, chatType, path, "file");
     }
 
-    public static void sendFile(Contact contact, String path) {
-        sendMsgByType(contact, path, "file");
+    public static boolean sendFile(Contact contact, String path) {
+        return sendMsgByType(contact, path, "file");
     }
 
     public static void sendMarkDown(String peerUin, String text, int chatType) {
         sendMsgByType(peerUin, chatType, text, "md");
     }
 
-    public static void sendMarkDown(Contact contact, String text) {
-        sendMsgByType(contact, text, "md");
+    public static boolean sendMarkDown(Contact contact, String text) {
+        return sendMsgByType(contact, text, "md");
     }
 
     public static void sendReplyMsg(Contact contact, long replyMsgId, String msg) {
@@ -255,7 +257,7 @@ public class MsgTool {
         sendMsgByType(makeContact(peerUin, chatType), value, type);
     }
 
-     public static void sendMsgByType(Contact contact, String value, String type) {
+     public static boolean sendMsgByType(Contact contact, String value, String type) {
         try {
             MsgUtilApiImpl msgUtilApiImpl = getMsgUtilApi();
             if (msgUtilApiImpl == null) {
@@ -268,32 +270,45 @@ public class MsgTool {
                     String path = handlePicPath(value);
                     if (path == null){
                         LogUtils.e("MsgTool", "handlePicPath failed: " + value);
-                        return;
+                        return false;
                     }
                     File file = new File(path);
                     if (!file.exists()){
                         LogUtils.e("MsgTool", "file not exists: " + path);
-                        return;
+                        return false;
                     }
                     msgElement = msgUtilApiImpl.createPicElement(path, true, 0);
+                    break;
+                case "emotion":
+                    String emotionPath = handlePicPath(value);
+                    if (emotionPath == null){
+                        LogUtils.e("MsgTool", "handleEmotionPath failed: " + value);
+                        return false;
+                    }
+                    File emotionFile = new File(emotionPath);
+                    if (!emotionFile.exists()){
+                        LogUtils.e("MsgTool", "file not exists: " + emotionPath);
+                        return false;
+                    }
+                    msgElement = msgUtilApiImpl.createPicElement(emotionPath, true, 1);
                     break;
                 case "ptt":
                     String pttPath = handlePttPath(value);
                     if (pttPath == null){
                         LogUtils.e("MsgTool", "handlePttPath failed: " + value);
-                        return;
+                        return false;
                     }
                     File pttFile = new File(pttPath);
                     if (!pttFile.exists()){
                         LogUtils.e("MsgTool", "file not exists: " + pttPath);
-                        return;
+                        return false;
                     }
                     ArrayList<Byte> byList = new ArrayList<>();
                     byte[] b = {28, 26, 43, 29, 31, 61, 34, 49, 51, 56, 52, 74, 41, 62, 66, 46, 25, 57, 51, 70, 33, 45, 39, 27, 68, 58, 46, 59, 59, 63};
                     for (int i = 0; i < b.length; i++) {
                         byList.add(b[i]);
                     }
-                    int duration = 1000;
+                    int duration = 1;
 
                     if (isSilkFile(pttPath)) {
                         QQRecorderUtilsImpl qqRecorderUtilsImpl = new QQRecorderUtilsImpl();
@@ -303,13 +318,13 @@ public class MsgTool {
                         try {
                             mp.setDataSource(pttPath);
                             mp.prepare();
-                            duration = mp.getDuration() * 1000;
+                            duration = mp.getDuration() * 1;
 
                         } catch (Throwable e) {
                             LogUtils.e("MsgTool", "MediaPlayer获取ptt时长失败: " + pttPath);
                             long fileSize = pttFile.length();
-                            duration = (int) (fileSize / 1000) * 1000;
-                            if (duration < 1000) duration = 1000;
+                            duration = (int) (fileSize / 1000) * 1;
+                            if (duration < 1) duration = 1;
                         } finally {
                             try { mp.release(); } catch (Throwable ignored) {}
                         }
@@ -318,6 +333,7 @@ public class MsgTool {
                     MsgElement msgElements = msgUtilApiImpl.createPttElement(pttPath, 0);   
                     PttElement pttElement = msgElements.getPttElement();
                     pttElement.waveAmplitudes = byList;
+                    // LogUtils.d("MsgTool", "ptt duration: " + duration);
                     pttElement.duration = (int) MathKt.roundToInt(duration / 1000.0f);
                     msgElement = msgElements;
                     break;
@@ -325,12 +341,12 @@ public class MsgTool {
                     String videoPath = handleVideoPath(value);
                     if (videoPath == null){
                         LogUtils.e("MsgTool", "handleVideoPath failed: " + value);
-                        return;
+                        return false;
                     }
                     File videoFile = new File(videoPath);
                     if (!videoFile.exists()){
                         LogUtils.e("MsgTool", "file not exists: " + videoPath);
-                        return;
+                        return false;
                     }
                     if (videoFile.length() >= 200L * 1024 * 1024) {
                         LogUtils.d("MsgTool", "视频体积" + (videoFile.length() / 1024 / 1024) + "MB>=200MB，转为文件发送");
@@ -343,12 +359,12 @@ public class MsgTool {
                     String filePath = handleFilePath(value);
                     if (filePath == null){
                         LogUtils.e("MsgTool", "handleFilePath failed: " + value);
-                        return;
+                        return false;
                     }
                     File file2 = new File(filePath);
                     if (!file2.exists()){
                             LogUtils.e("MsgTool", "file not exists: " + filePath);
-                        return;
+                        return false;
                     }
                     msgElement = msgUtilApiImpl.createFileElement(filePath);    
                     break;
@@ -372,15 +388,27 @@ public class MsgTool {
             }
             ArrayList<MsgElement> elements = new ArrayList<>();
             elements.add(msgElement);
-            sendMsgInternal(contact, elements);
+            return sendMsgInternal(contact, elements);
         } catch (Throwable e) {
             LogUtils.e(e);
+            return false;
+        }
+    }
+
+    /** 发送前清掉 cache 子目录里超过 1 天的旧文件，避免长期堆积 */
+    private static void cleanCacheDir(String dir) {
+        File[] files = new File(dir).listFiles();
+        if (files == null) return;
+        long expire = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
+        for (File f : files) {
+            if (f.isFile() && f.lastModified() < expire) f.delete();
         }
     }
 
      public static String handlePicPath(String path) {
         if (path.startsWith("http")) {
             String savePath = QQCurrentEnv.getCurrentDir() + "cache/images/" ;
+            cleanCacheDir(savePath);
 
             String picPath = HttpUtils.download(path, savePath);
             if (new File(picPath).exists()){
@@ -395,6 +423,7 @@ public class MsgTool {
      public static String handlePttPath(String path) {
         if (path.startsWith("http")) {
             String savePath = QQCurrentEnv.getCurrentDir() + "cache/ptt/" ;
+            cleanCacheDir(savePath);
 
             String pttPath = HttpUtils.download(path, savePath);
             if (new File(pttPath).exists()){
@@ -409,6 +438,7 @@ public class MsgTool {
      public static String handleVideoPath(String path) {
         if (path.startsWith("http")) {
             String savePath = QQCurrentEnv.getCurrentDir() + "cache/video/" ;
+            cleanCacheDir(savePath);
 
             String videoPath = HttpUtils.download(path, savePath);
             if (new File(videoPath).exists()){
@@ -423,6 +453,7 @@ public class MsgTool {
      public static String handleFilePath(String path) {
         if (path.startsWith("http")) {
             String savePath = QQCurrentEnv.getCurrentDir() + "cache/file/" ;
+            cleanCacheDir(savePath);
 
             String filePath = HttpUtils.download(path, savePath);
             if (new File(filePath).exists()){
@@ -455,10 +486,36 @@ public class MsgTool {
                         break;
                     case "atUin":
                         int chatType = contact.chatType;
+                        String content = "";
                         if (chatType == 2) {
                             int atType = value.equals("0") ? 1 : 2;
-                            String uid = value.equals("0") ? "0" : FriendTool.getUidFromUin(value);
-                            MsgElement atElement = msgUtilApiImpl.createAtTextElement("@全体成员", uid, atType);
+                            String uid = "";
+                            if(value.startsWith("u_")){
+                                uid = value;
+                            } else {
+                                uid = value.equals("0") ? "0" : FriendTool.getUidFromUin(value);
+                            }
+                            if(atType == 1){
+                                content = "@全体成员";
+                            }else{
+                                Card card = ExtraTool.getCard(contact.peerUid,  FriendTool.getUinFromUid(uid));
+                                if(card != null){
+                                    try {
+                                        content = card.strNick;
+                                    } catch (Exception e) {
+                                        LogUtils.e("MsgTool", "[processMessageContent] error: " + e.getMessage());
+                                    }
+                                }
+                                if(content == null || content.isEmpty()){
+                                    content = uid;
+                                }
+                            }
+
+                            if(content.isEmpty()){
+                                content = value;
+                            }
+
+                            MsgElement atElement = msgUtilApiImpl.createAtTextElement(content, uid, atType);
                             elements.add(atElement);
                         }
                         break;
@@ -468,7 +525,7 @@ public class MsgTool {
                             MsgElement picElement = msgUtilApiImpl.createPicElement(picPath, true, 0);
                             elements.add(picElement);
                         } else {
-                            elements.add(msgUtilApiImpl.createTextElement("[图片下载失败]"));
+                            elements.add(msgUtilApiImpl.createTextElement("[啊偶，图片下载失败啦]"));
                         }
                         break;
                 }

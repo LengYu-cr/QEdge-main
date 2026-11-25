@@ -74,6 +74,9 @@ fun TextEditorScreen(
     val focusRequester = remember { FocusRequester() }
     val scrollState = rememberScrollState()
     val hScrollState = rememberScrollState()
+    // 行号只跟换行数量有关：光标移动、选区变化不改变行数，
+    // 没必要每次都把整篇文本 split 一遍
+    val lineCount = content.text.count { it == '\n' } + 1
 
     LaunchedEffect(filePath) {
         val file = File(filePath)
@@ -168,7 +171,6 @@ fun TextEditorScreen(
                         )
                     }
                 } else {
-                    val lines = content.text.split("\n")
                     val lineHeight = 20.sp
                     val fontSize = 14.sp
                     val padding = 16.dp
@@ -182,17 +184,21 @@ fun TextEditorScreen(
                                 .verticalScroll(scrollState)
                         ) {
                             Text(
-                                text = buildAnnotatedString {
-                                    lines.forEachIndexed { index, _ ->
-                                        withStyle(
-                                            style = androidx.compose.ui.text.SpanStyle(
-                                                color = colors.textSecondary.copy(alpha = 0.6f)
-                                            )
-                                        ) {
-                                            append("${index + 1}")
-                                        }
-                                        if (index < lines.size - 1) {
-                                            append("\n")
+                                // 只有行数变化才重建行号文本：大文件里改一行内容
+                                // 不会再重新生成几千个 span
+                                text = remember(lineCount, colors) {
+                                    buildAnnotatedString {
+                                        for (lineNo in 1..lineCount) {
+                                            withStyle(
+                                                style = androidx.compose.ui.text.SpanStyle(
+                                                    color = colors.textSecondary.copy(alpha = 0.6f)
+                                                )
+                                            ) {
+                                                append(lineNo.toString())
+                                            }
+                                            if (lineNo < lineCount) {
+                                                append("\n")
+                                            }
                                         }
                                     }
                                 },
@@ -213,14 +219,17 @@ fun TextEditorScreen(
                                 .horizontalScroll(hScrollState)
                         ) {
                             Text(
-                                text = highlightSyntax(
-                                    text = content.text,
-                                    extension = fileExtension,
-                                    textColor = colors.textPrimary,
-                                    commentColor = colors.textSecondary.copy(alpha = 0.7f),
-                                    stringColor = Color(0xFF34C759),
-                                    keywordColor = Color(0xFFAF52DE)
-                                ),
+                                // 高亮只在正文变化时重算：移动光标/改选区不算
+                                text = remember(content.text, fileExtension, colors) {
+                                    highlightSyntax(
+                                        text = content.text,
+                                        extension = fileExtension,
+                                        textColor = colors.textPrimary,
+                                        commentColor = colors.textSecondary.copy(alpha = 0.7f),
+                                        stringColor = Color(0xFF34C759),
+                                        keywordColor = Color(0xFFAF52DE)
+                                    )
+                                },
                                 fontSize = fontSize,
                                 lineHeight = lineHeight,
                                 softWrap = false,
@@ -260,7 +269,7 @@ fun TextEditorScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             EditorBottomBar(
-                lineCount = content.text.split("\n").size,
+                lineCount = lineCount,
                 charCount = content.text.length,
                 onSave = { saveFile() }
             )
@@ -409,6 +418,10 @@ private fun highlightSyntax(
     stringColor: Color,
     keywordColor: Color
 ): androidx.compose.ui.text.AnnotatedString {
+    // .prop/.properties 按 key=value 结构高亮，不走通用语言关键字
+    if (extension == "prop" || extension == "properties") {
+        return highlightProperties(text, textColor, commentColor, stringColor, keywordColor)
+    }
     val keywords = getKeywords(extension)
     val lines = text.split("\n")
 
@@ -479,6 +492,55 @@ private fun highlightSyntax(
                 }
             }
 
+            if (lineIndex < lines.size - 1) {
+                append("\n")
+            }
+        }
+    }
+}
+
+/** .properties/.prop：注释整行灰显，key 用关键字色加粗，值用字符串色。 */
+private fun highlightProperties(
+    text: String,
+    textColor: Color,
+    commentColor: Color,
+    stringColor: Color,
+    keywordColor: Color
+): androidx.compose.ui.text.AnnotatedString {
+    val lines = text.split("\n")
+    return buildAnnotatedString {
+        lines.forEachIndexed { lineIndex, line ->
+            val trimmed = line.trimStart()
+            val leading = line.length - trimmed.length
+            append(line.substring(0, leading))
+            when {
+                trimmed.isEmpty() -> Unit
+                trimmed.startsWith("#") || trimmed.startsWith("!") ->
+                    withStyle(androidx.compose.ui.text.SpanStyle(color = commentColor)) {
+                        append(trimmed)
+                    }
+                else -> {
+                    val separatorIndex = trimmed.indexOfFirst { it == '=' || it == ':' }
+                    if (separatorIndex <= 0) {
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = textColor)) {
+                            append(trimmed)
+                        }
+                    } else {
+                        val keyRaw = trimmed.substring(0, separatorIndex)
+                        val key = keyRaw.trimEnd()
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = keywordColor, fontWeight = FontWeight.Bold)) {
+                            append(key)
+                        }
+                        append(keyRaw.substring(key.length))
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = textColor)) {
+                            append(trimmed[separatorIndex].toString())
+                        }
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = stringColor)) {
+                            append(trimmed.substring(separatorIndex + 1))
+                        }
+                    }
+                }
+            }
             if (lineIndex < lines.size - 1) {
                 append("\n")
             }

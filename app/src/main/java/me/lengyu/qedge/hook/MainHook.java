@@ -77,6 +77,8 @@ import me.lengyu.qedge.hook.item.HideDressBeancurd;
 import me.lengyu.qedge.hook.item.HideAioPet;
 import me.lengyu.qedge.hook.item.Apk1AsApk;
 import me.lengyu.qedge.hook.item.GlassBottomTabBar;
+import me.lengyu.qedge.hook.item.MultiSelectRecall;
+import me.lengyu.qedge.hook.item.ProtoBufferInterceptor;
 
 import java.util.List;
 /**
@@ -145,6 +147,8 @@ public class MainHook {
         HookRegistry.register(HideAioPet.INSTANCE);
         HookRegistry.register(Apk1AsApk.INSTANCE);
         HookRegistry.register(GlassBottomTabBar.INSTANCE);
+        HookRegistry.register(MultiSelectRecall.INSTANCE);
+        HookRegistry.register(ProtoBufferInterceptor.INSTANCE);
     }
 
     private static long lastPluginLoadTime = 0;
@@ -423,9 +427,12 @@ public class MainHook {
                     plugin.isRunning(),
                     me.lengyu.qedge.plugin.PluginManager.autoLoadList.contains(plugin.getId()),
                     plugin.getDirPath(),
-                    plugin.getType()
+                    plugin.getType(),
+                    me.lengyu.qedge.plugin.PluginManager.getUsageCount(plugin.getId())
                 ));
             }
+            // 按使用频率排序：加载次数越高越靠前，次数相同保持原有顺序
+            list.sort((a, b) -> Integer.compare(b.getUsageCount(), a.getUsageCount()));
         } catch (Throwable e) {
             LogUtils.e("MainHook", e);
         }

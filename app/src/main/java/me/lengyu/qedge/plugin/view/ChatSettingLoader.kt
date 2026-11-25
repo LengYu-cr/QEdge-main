@@ -2,6 +2,7 @@ package me.lengyu.qedge.plugin.view
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.view.View
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -21,9 +22,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,8 +44,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -265,11 +273,17 @@ object ChatSettingLoader {
 
         runCatching {
             val coldRain = ColdRainCore.getInstance()
-            if (coldRain.isInitialized() && coldRain.isMasterEnabled()) {
-                val contact = currentContact
-                val isGroup = contact.chatType == 2
-                val effectiveKey = if (isGroup) contact.peerUin else "friend_global"
+            // 快捷点歌是弹窗功能，只受自己的开关控制，不受冷雨Java总开关影响
+            ColdRainConfig.init(hostActivity)
+            val quickMusicEnabled = ColdRainConfig.getBoolean("quick_music_enabled", false)
+            val coldRainReady = coldRain.isInitialized() && coldRain.isMasterEnabled()
+            val contact = currentContact
+            val isGroup = contact.chatType == 2
+            val effectiveKey = if (isGroup) contact.peerUin else "friend_global"
+            if (coldRainReady || quickMusicEnabled) {
                 menuItems.add(PluginMenuItem.Header("冷雨Java", "cold_rain"))
+            }
+            if (coldRainReady) {
                 menuItems.add(
                     PluginMenuItem.Action(
                         if (coldRain.isGroupMasterEnabled(effectiveKey)) "关机" else "开机",
@@ -296,21 +310,20 @@ object ChatSettingLoader {
                         showGroupSwitchDialog(hostActivity, effectiveKey, isGroup)
                     }
                 )
-                if (ColdRainConfig.getBoolean("quick_music_enabled", false)) {
-                    menuItems.add(
-                        PluginMenuItem.Action(
-                            "快捷QQ点歌",
-                            "cold_rain"
-                        ) {
-                            if (contact.peerUin.isEmpty()) {
-                                Toasts.toast("获取聊天信息失败")
-                                return@Action
-                            }
-                            ColdRainConfig.init(hostActivity)
-                            showQuickMusicDialog(hostActivity, contact.peerUin, contact.chatType)
+            }
+            if (quickMusicEnabled) {
+                menuItems.add(
+                    PluginMenuItem.Action(
+                        "快捷QQ点歌",
+                        "cold_rain"
+                    ) {
+                        if (contact.peerUin.isEmpty()) {
+                            Toasts.toast("获取聊天信息失败")
+                            return@Action
                         }
-                    )
-                }
+                        showQuickMusicDialog(hostActivity, contact.peerUin, contact.chatType)
+                    }
+                )
             }
         }.onFailure { e ->
             LogUtils.e("ChatSettingLoader", "build coldrain menu failed: ${e.message}")
@@ -331,13 +344,21 @@ object ChatSettingLoader {
                     if (plugin != null) {
                         Toasts.toast("正在重载: ${plugin.name}...")
                         dismiss()
-                        try {
-                            PluginManager.stopPlugin(plugin)
-                            PluginManager.startPlugin(plugin)
-                            Toasts.toast("${plugin.name} 重载成功")
-                        } catch (e: Exception) {
-                            Toasts.toast("重载失败: ${e.message}")
-                        }
+                        // 重载要重新求值整个脚本（解码/编译较慢），放后台，避免卡住聊天页
+                        Thread {
+                            var error: Throwable? = null
+                            try {
+                                PluginManager.stopPlugin(plugin)
+                                PluginManager.startPlugin(plugin)
+                            } catch (e: Throwable) {
+                                error = e
+                            }
+                            if (error == null) {
+                                Toasts.toast("${plugin.name} 重载成功")
+                            } else {
+                                Toasts.toast("重载失败: ${error.message}")
+                            }
+                        }.start()
                     }
                 }
             }.show()
@@ -359,8 +380,9 @@ object ChatSettingLoader {
             Parasitics.ensureInitialized(activity)
             runCatching { Parasitics.injectModuleResources(activity.resources) }
             val intent = Intent(activity, SettingActivity::class.java)
-            // 直接跳转到 Java 脚本页面（HomeScreen），不受上次停留页面影响
+            // 直接跳转到模块首页的「拓展脚本」标签页，不受上次停留页面影响
             intent.putExtra("page", "plugin")
+            intent.putExtra("home_tab", 1)
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             intent.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
@@ -704,14 +726,30 @@ private fun QuickMusicContent(
     onDismiss: () -> Unit
 ) {
     val colors = QEdgeTheme.colors
+    val platforms = remember { MusicMenuFeature.quickPlatforms().toList() }
+    var platform by remember { mutableStateOf(platforms.firstOrNull() ?: "qq") }
     var keyword by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
+    // 发送阶段文案 + 进度（0~100；-1 表示无法确定进度，显示为滚动条）
+    var progressStage by remember { mutableStateOf("") }
+    var progressPercent by remember { mutableStateOf(-1) }
+    // 关闭进度卡片后任务继续在后台跑
+    var progressVisible by remember { mutableStateOf(false) }
+    // 卡片发送失败时的兜底方式：""（不兜底）/文件/语音/链接，三选一
+    var fallbackMode by remember { mutableStateOf("") }
+    // 超过 30MB 的确认弹窗
+    var pendingSize by remember { mutableStateOf(0L) }
+    var pendingConfirm by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    // 未配置/失效 Key 时，输入框和音源 Tab 换成 Key 输入区
+    var needApiKey by remember { mutableStateOf(!MusicMenuFeature.quickHasApiKey()) }
+    var apiKeyInput by remember { mutableStateOf("") }
+    var savingKey by remember { mutableStateOf(false) }
     var songs by remember { mutableStateOf<List<MusicMenuFeature.QuickSong>>(emptyList()) }
     var selected by remember { mutableStateOf<MusicMenuFeature.QuickSong?>(null) }
-    val qualities = remember {
-        listOf("" to "接口默认音质") + MusicMenuFeature.quickQQQualityTable().map { it.key to it.value }
-    }
+    // 不同音源音质档位不同，随当前音源切换
+    val qualities = listOf("" to "接口默认音质") +
+        MusicMenuFeature.quickQualityTable(platform).map { it.key to it.value }
 
     fun doSearch() {
         val kw = keyword.trim()
@@ -721,9 +759,10 @@ private fun QuickMusicContent(
         }
         if (searching) return
         searching = true
+        val currentPlatform = platform
         ModuleScope.launchIO("QuickMusic") {
             try {
-                val result = MusicMenuFeature.quickSearchQQ(kw)
+                val result = MusicMenuFeature.quickSearch(currentPlatform, kw)
                 ModuleScope.postToMain {
                     songs = result
                     searching = false
@@ -732,6 +771,9 @@ private fun QuickMusicContent(
             } catch (e: Throwable) {
                 ModuleScope.postToMain {
                     searching = false
+                    if (MusicMenuFeature.quickIsApiKeyError(e.message)) {
+                        needApiKey = true
+                    }
                     Toasts.toast("搜索失败: ${e.message}")
                 }
             }
@@ -741,21 +783,80 @@ private fun QuickMusicContent(
     fun doSend(song: MusicMenuFeature.QuickSong, quality: String) {
         if (sending) return
         sending = true
+        progressStage = "正在发送，请稍候…"
+        progressPercent = -1
+        progressVisible = true
+        val currentPlatform = platform
+        val currentFallback = fallbackMode
         ModuleScope.launchIO("QuickMusic") {
             try {
-                MusicMenuFeature.quickSendQQ(peerUin, chatType, song, quality)
+                MusicMenuFeature.quickSend(
+                    currentPlatform, peerUin, chatType, song, quality,
+                    MusicMenuFeature.ProgressListener { stage, percent ->
+                        ModuleScope.postToMain {
+                            progressStage = stage
+                            progressPercent = percent
+                        }
+                    },
+                    currentFallback,
+                    MusicMenuFeature.ConfirmListener { size ->
+                        // 超 30MB 时回到主线程弹确认框，阻塞等待用户选择
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        val accepted = java.util.concurrent.atomic.AtomicBoolean(false)
+                        ModuleScope.postToMain {
+                            pendingSize = size
+                            pendingConfirm = { ok ->
+                                accepted.set(ok)
+                                pendingConfirm = null
+                                pendingSize = 0L
+                                latch.countDown()
+                            }
+                        }
+                        latch.await(2, java.util.concurrent.TimeUnit.MINUTES)
+                        accepted.get()
+                    }
+                )
                 ModuleScope.postToMain {
                     sending = false
+                    progressVisible = false
                     Toasts.toast("已发送: ${song.title}")
                     onDismiss()
                 }
             } catch (e: Throwable) {
                 ModuleScope.postToMain {
                     sending = false
+                    progressVisible = false
+                    if (MusicMenuFeature.quickIsApiKeyError(e.message)) {
+                        needApiKey = true
+                    }
                     Toasts.toast("发送失败: ${e.message}")
                 }
             }
         }
+    }
+
+    // 音频超过上传通道 30MB 上限时确认
+    if (pendingConfirm != null) {
+        AlertDialog(
+            onDismissRequest = { pendingConfirm?.invoke(false) },
+            title = { Text("音频超过 30MB") },
+            text = {
+                Text(
+                    "该音频约 ${pendingSize / (1024 * 1024)} MB，超过上传通道 30MB 上限，" +
+                            "上传有概率失败，是否继续上传？"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { pendingConfirm?.invoke(true) }) {
+                    Text("继续上传", color = AccentGreen)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirm?.invoke(false) }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            }
+        )
     }
 
     Column(
@@ -784,9 +885,187 @@ private fun QuickMusicContent(
         )
         Spacer(Modifier.height(20.dp))
         HorizontalDivider(color = colors.textSecondary.copy(0.1f))
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
+        // 卡片发送失败时的兜底方式（只能勾选一个）
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("卡片失败改用", fontSize = 12.sp, color = colors.textSecondary)
+            listOf("文件", "语音", "链接").forEach { kind ->
+                Row(
+                    Modifier
+                        .padding(start = 6.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !sending) {
+                            fallbackMode = if (fallbackMode == kind) "" else kind
+                        },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = fallbackMode == kind,
+                        onCheckedChange = null,
+                        modifier = Modifier.size(20.dp),
+                        colors = CheckboxDefaults.colors(checkedColor = AccentGreen)
+                    )
+                    Text(
+                        kind,
+                        Modifier.padding(start = 2.dp),
+                        fontSize = 12.sp,
+                        color = colors.textPrimary
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        // 发送/解密/上传阶段进度：下载给确定进度，其余阶段显示滚动条
+        if (sending && progressVisible) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AccentGreen.copy(alpha = 0.10f))
+                    .padding(12.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (progressPercent in 0..100) "$progressStage $progressPercent%"
+                        else progressStage,
+                        Modifier.weight(1f),
+                        fontSize = 13.sp,
+                        color = colors.textPrimary
+                    )
+                    // 关闭进度卡片，任务继续在后台执行
+                    TextButton(onClick = { progressVisible = false }) {
+                        Text("取消", fontSize = 12.sp, color = AccentGreen)
+                    }
+                }
+                if (progressPercent in 0..100) {
+                    LinearProgressIndicator(
+                        progress = { progressPercent / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = AccentGreen
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        Modifier.fillMaxWidth(),
+                        color = AccentGreen
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
 
+        if (needApiKey) {
+            // 未配置/失效 Key：隐藏输入框和音源 Tab，直接在本页填写
+            val context = LocalContext.current
+            Text(
+                "未配置或已失效的音源 API Key，请填写后再点歌",
+                fontSize = 12.sp,
+                color = colors.textSecondary
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = apiKeyInput,
+                onValueChange = { apiKeyInput = it.trim() },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                enabled = !savingKey,
+                label = { Text("音源 API Key（mk_ 开头）") }
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://m.yuafeng.cn"))
+                        )
+                    }
+                }) {
+                    Text("去申请", fontSize = 13.sp, color = AccentGreen)
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    enabled = !savingKey,
+                    onClick = {
+                        if (apiKeyInput.isBlank()) {
+                            onDismiss()
+                        } else {
+                            savingKey = true
+                            val key = apiKeyInput.trim()
+                            ModuleScope.launchIO("QuickMusic") {
+                                try {
+                                    MusicMenuFeature.quickSaveApiKey(key)
+                                    ModuleScope.postToMain {
+                                        savingKey = false
+                                        apiKeyInput = ""
+                                        needApiKey = false
+                                        Toasts.toast("音源密钥已保存，可以开始点歌了")
+                                    }
+                                } catch (e: Throwable) {
+                                    ModuleScope.postToMain {
+                                        savingKey = false
+                                        Toasts.toast("保存失败: ${e.message}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        if (apiKeyInput.isBlank()) "取消" else "保存",
+                        fontSize = 13.sp,
+                        color = if (apiKeyInput.isBlank()) colors.textSecondary else AccentGreen
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "注册地址 m.yuafeng.cn（20元/年），在用户后台生成「音乐接口 API Key」。",
+                fontSize = 12.sp,
+                color = colors.textSecondary
+            )
+        } else {
         val song = selected
+        // 音源切换：各音源音质档位不同，选中歌曲后不再允许切换
+        LazyRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(platforms) { key ->
+                val active = key == platform
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (active) AccentGreen.copy(alpha = 0.18f) else colors.cardBackground
+                        )
+                        .clickable(enabled = song == null && !searching && !sending) {
+                            if (key != platform) {
+                                platform = key
+                                songs = emptyList()
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        MusicMenuFeature.quickPlatformName(key),
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) AccentGreen else colors.textSecondary
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
         if (song == null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -920,6 +1199,7 @@ private fun QuickMusicContent(
                     Text("返回")
                 }
             }
+        }
         }
     }
 }

@@ -16,7 +16,6 @@ import me.lengyu.qedge.utils.qq.MsgTool;
  */
 public class HourlyChimeFeature implements ColdRainFeature {
 
-    private static final String MY_WEB = "https://api.yuafeng.cn/API/ly/";
     private static Timer timer;
     private static boolean timerStarted = false;
 
@@ -40,7 +39,7 @@ public class HourlyChimeFeature implements ColdRainFeature {
             StringBuilder sb = new StringBuilder();
             sb.append("整点报时:\n");
             sb.append("开启/关闭整点报时\n");
-            sb.append("切换语音/文字/图片/自定义报时(默认文字)\n");
+            sb.append("切换文字/自定义报时(默认文字)\n");
             sb.append("设置报时内容+内容(可用变量)\n");
             sb.append("报时测试 查看变量\n\n");
 
@@ -62,7 +61,7 @@ public class HourlyChimeFeature implements ColdRainFeature {
 
         if (text.startsWith("切换") && text.endsWith("报时")) {
             String mode = text.replace("切换", "").replace("报时", "");
-            if (mode.equals("文字") || mode.equals("语音") || mode.equals("图片") || mode.equals("自定义")) {
+            if (mode.equals("文字") || mode.equals("自定义")) {
                 core.setConfigString("hourly_mode_" + groupUin, mode);
                 core.reply(msgData, "已切换为" + mode + "报时");
                 sendBaoShi(groupUin, msgData.type, core);
@@ -116,14 +115,6 @@ public class HourlyChimeFeature implements ColdRainFeature {
             switch (mode) {
                 case "文字":
                     content = menu;
-                    break;
-                case "语音":
-                    String voiceUrl = MY_WEB + "baoshi.php";
-                    content = menu;
-                    break;
-                case "图片":
-                    String imgUrl = MY_WEB + "time.php";
-                    content = menu + "\n[pic=" + imgUrl + "]";
                     break;
                 case "自定义":
                     String custom = core.getConfigString("hourly_custom_" + peerUin, "");

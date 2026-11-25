@@ -1,11 +1,18 @@
 package me.lengyu.qedge.utils;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import me.lengyu.qedge.utils.LogUtils;
 /**
@@ -277,6 +284,103 @@ public class HttpUtils {
         } catch (IOException ignored) {
         }
         return null;
+    }
+
+    /**
+     * GET 并按「响应头 charset → HTML meta charset → UTF-8 校验 → GB18030」的顺序判定编码，
+     * 用于抓取可能使用 GBK/GB2312 的网页。
+     */
+    public static String getDecoded(String urlStr, java.util.HashMap<String, String> headers,
+                                    int connectTimeout, int readTimeout) {
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(urlStr);
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(connectTimeout);
+            connection.setReadTimeout(readTimeout);
+            if (headers != null) {
+                for (java.util.Map.Entry<String, String> entry : headers.entrySet()) {
+                    connection.setRequestProperty(entry.getKey(), entry.getValue());
+                }
+            }
+            if (headers == null || !headers.containsKey("User-Agent")) {
+                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+            }
+
+            int responseCode = connection.getResponseCode();
+            if (responseCode != HttpURLConnection.HTTP_OK) {
+                return null;
+            }
+
+            String charset = normalizeCharset(parseCharset(connection.getContentType()));
+
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            try (InputStream is = connection.getInputStream()) {
+                byte[] buffer = new byte[8192];
+                int len;
+                while ((len = is.read(buffer)) != -1) {
+                    bos.write(buffer, 0, len);
+                }
+            }
+            byte[] data = bos.toByteArray();
+
+            if (charset == null) {
+                charset = normalizeCharset(sniffHtmlCharset(data));
+            }
+            if (charset == null) {
+                charset = isValidUtf8(data) ? "UTF-8" : "GB18030";
+            }
+            return new String(data, charset);
+        } catch (Throwable e) {
+            LogUtils.e(e);
+            return null;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private static final Pattern CHARSET_PATTERN =
+            Pattern.compile("charset\\s*=\\s*[\"']?([A-Za-z0-9_\\-]+)", Pattern.CASE_INSENSITIVE);
+
+    private static String parseCharset(String contentType) {
+        if (contentType == null) return null;
+        Matcher m = CHARSET_PATTERN.matcher(contentType);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** 在前 64KB 里找 <meta charset> 或 http-equiv 里的 charset */
+    private static String sniffHtmlCharset(byte[] data) {
+        int len = Math.min(data.length, 64 * 1024);
+        String head = new String(data, 0, len, Charset.forName("ISO-8859-1"));
+        Matcher m = CHARSET_PATTERN.matcher(head);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** GB2312/GBK 统一用 GB18030 解码（超集，不会更差） */
+    private static String normalizeCharset(String charset) {
+        if (charset == null || charset.isEmpty()) return null;
+        String lower = charset.toLowerCase();
+        if (lower.equals("gb2312") || lower.equals("gbk")) return "GB18030";
+        try {
+            return Charset.isSupported(charset) ? charset : null;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** 严格按 UTF-8 解前 64KB，失败说明不是 UTF-8 */
+    private static boolean isValidUtf8(byte[] data) {
+        CharsetDecoder decoder = Charset.forName("UTF-8").newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        int len = Math.min(data.length, 64 * 1024);
+        // endOfInput=false：末尾被 64KB 截断的半个字符不算编码错误
+        java.nio.charset.CoderResult result = decoder.decode(
+                ByteBuffer.wrap(data, 0, len), java.nio.CharBuffer.allocate(len), false);
+        return !result.isError();
     }
 
     public static String post(String urlStr, String body) {

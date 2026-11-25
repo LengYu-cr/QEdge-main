@@ -46,6 +46,15 @@ public class MsgData {
     public final ArrayList<String> picList = new ArrayList<>();
     public final ArrayList<String> videoList = new ArrayList<>();
     public final ArrayList<String> pttList = new ArrayList<>();
+    /** 语音条数、语音时长（秒）、语音转出来的文字（没转出来就是空） */
+    public int pttCount = 0;
+    public int pttDuration = 0;
+    public String pttText = "";
+    /** 视频条数、视频时长（秒），时长来自 fileTime */
+    public int videoCount = 0;
+    public int videoDuration = 0;
+    /** 戳一戳条数（FaceElement 里带 pokeType/pokeFlag 的就是戳一戳） */
+    public int pokeCount = 0;
     public String path = "";
     public String replySenderUin = "";
     public String replySenderUid = "";
@@ -159,6 +168,13 @@ public class MsgData {
                     }
                     case 4: {
                         com.tencent.qqnt.kernel.nativeinterface.PttElement pttElement = element.pttElement;
+                        if (pttElement != null) {
+                            pttCount++;
+                            if (pttElement.duration > 0) pttDuration = pttElement.duration;
+                            if (pttElement.text != null && !pttElement.text.trim().isEmpty()) {
+                                pttText = pttElement.text.trim();
+                            }
+                        }
                         if (pttElement != null && pttElement.fileName != null) {
                             String pttPath = pttElement.filePath;
                             if (pttPath != null && !pttPath.isEmpty() && new File(pttPath).exists()) {
@@ -174,6 +190,10 @@ public class MsgData {
                     }
                     case 5: {
                         com.tencent.qqnt.kernel.nativeinterface.VideoElement videoElement = element.videoElement;
+                        if (videoElement != null) {
+                            videoCount++;
+                            if (videoElement.fileTime > 0) videoDuration = videoElement.fileTime;
+                        }
                         if (videoElement != null && (videoElement.originVideoMd5 != null || videoElement.videoMd5 != null)) {
                             String videoPath = videoElement.filePath;
                             if (videoPath != null && !videoPath.isEmpty() && new File(videoPath).exists()) {
@@ -188,6 +208,19 @@ public class MsgData {
                             if (path != null && !path.isEmpty()) {
                                 videoList.add(path);
                             }
+                        }
+                        break;
+                    }
+                    case 6: {
+                        // 表情 / 戳一戳：戳一戳是带 pokeType / pokeFlag 的 FaceElement，其余按表情文字插入
+                        com.tencent.qqnt.kernel.nativeinterface.FaceElement faceElement = element.faceElement;
+                        if (faceElement == null) break;
+                        if (faceElement.pokeFlag != null
+                                || (faceElement.pokeType != null && faceElement.pokeType > 0)) {
+                            pokeCount++;
+                        } else if (faceElement.faceText != null && !faceElement.faceText.trim().isEmpty()) {
+                            // 保持元素顺序，紧接着前面的文字插入
+                            msgBuilder.append("[Emoji]").append(faceElement.faceText.trim());
                         }
                         break;
                     }
@@ -224,6 +257,8 @@ public class MsgData {
                         // 富媒体 / 泡泡视频 (FilterMsgElement, busiType=1 且 subBusiType=1 就是泡泡视频,其他也是 Filter 视频,都加到 videoList 让它可保存)
                         com.tencent.qqnt.kernel.nativeinterface.FilterMsgElement filterMsgElement = element.filterMsgElement;
                         if (filterMsgElement != null) {
+                            videoCount++;
+                            if (filterMsgElement.fileTime > 0) videoDuration = filterMsgElement.fileTime;
                             if (filterMsgElement.videoMd5 != null && !filterMsgElement.videoMd5.isEmpty()) {
                                 String fp = filterMsgElement.filePath;
                                 if (fp != null && !fp.isEmpty() && new File(fp).exists()) {

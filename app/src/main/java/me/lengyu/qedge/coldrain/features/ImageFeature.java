@@ -36,7 +36,6 @@ import me.lengyu.qedge.utils.qq.MsgTool;
  */
 public class ImageFeature implements ColdRainFeature {
 
-    private static final String MY_WEB = "https://api.yuafeng.cn/API/ly/";
     private static final String MATERIAL_ZIP_URL = "https://gitee.com/ColdRainJava/update/raw/master/图片.zip";
 
     private static final Map<String, String> MATERIAL_MAP = new HashMap<String, String>() {{
@@ -178,9 +177,6 @@ public class ImageFeature implements ColdRainFeature {
     public boolean shouldHandle(MsgData msgData) {
         String text = msgData.msg.trim();
         if (text.equals("图片功能")) return true;
-        if (text.startsWith("抠图") || text.startsWith("扣图")) return true;
-        if (text.startsWith("画质修复") || text.startsWith("修复画质")) return true;
-        if (text.startsWith("抠头像") || text.startsWith("扣头像")) return true;
         for (String name : FUNCTION_NAMES) {
             if (text.startsWith(name)) return true;
         }
@@ -193,7 +189,7 @@ public class ImageFeature implements ColdRainFeature {
         final MsgData fMsg = msgData;
 
         if (text.equals("图片功能")) {
-            String menu = "图片功能:\n阴影头像 红旗头像1\nV10头像 红旗头像2\n双重阴影头像\n蓝/黄V头像\n绿/红勾认证\n企业认证 圆圈头像\n半透明头像 羽化圆形\n六边形头像\n抠图/扣图+图片链接/路径\n画质修复+图片链接/路径\n抠/扣头像+QQ/@QQ(支持多人)\n用法:指令+@人/QQ号/图片链接";
+            String menu = "图片功能:\n阴影头像 红旗头像1\nV10头像 红旗头像2\n双重阴影头像\n蓝/黄V头像\n绿/红勾认证\n企业认证 圆圈头像\n半透明头像 羽化圆形\n六边形头像\n用法:指令+@人/QQ号/图片链接";
             sendMsg(msgData, menu);
             return;
         }
@@ -276,114 +272,27 @@ public class ImageFeature implements ColdRainFeature {
 
             String outPath = cacheDir + "/imgfunc_" + System.currentTimeMillis() + ".png";
 
-            if (function.equals("羽化圆形")) {
-                circleCutWithShadowAndBlur(tempSrc, outPath);
-                if (new File(outPath).exists()) {
-                    sendImg(msgData, outPath);
-                } else {
-                    sendMsg(msgData, "处理失败");
-                }
-            } else {
-                makeImage(function, tempSrc, matPath, outPath);
-                if (new File(outPath).exists()) {
-                    sendImg(msgData, outPath);
-                } else {
-                    sendMsg(msgData, "处理失败");
-                }
-            }
-
-            new File(tempSrc).delete();
-            new File(outPath).delete();
-        }
-
-        if (text.startsWith("抠图") || text.startsWith("扣图")) {
-            String rest = text.substring(2).trim();
-            if (rest.startsWith("http://") || rest.startsWith("https://")) {
-                String url = MY_WEB + "koutu.php?url=" + java.net.URLEncoder.encode(rest, "UTF-8");
-                String resp = HttpUtils.get(url);
-                if (resp == null) {
-                    sendMsg(msgData, "请求失败");
-                    return;
-                }
-                org.json.JSONObject json = new org.json.JSONObject(resp);
-                if (json.getString("msg").equals("success")) {
-                    String img = json.getJSONObject("data").getString("image");
-                    sendMsg(msgData, "ok,抠图成功!\n抠图图片发送中ing...\n链接:" + img);
-                    sendImgFromUrl(msgData, img);
-                } else {
-                    sendMsg(msgData, json.getString("msg"));
-                }
-            } else {
-                sendMsg(msgData, "请附带图片链接\n例如：抠图https://xxx.jpg");
-            }
-            return;
-        }
-
-        if (text.startsWith("画质修复") || text.startsWith("修复画质")) {
-            String rest = text.substring(4).trim();
-            if (rest.startsWith("http://") || rest.startsWith("https://")) {
-                String url = MY_WEB + "clear_image.php?url=" + java.net.URLEncoder.encode(rest, "UTF-8");
-                String resp = HttpUtils.get(url);
-                if (resp == null) {
-                    sendMsg(msgData, "请求失败");
-                    return;
-                }
-                org.json.JSONObject json = new org.json.JSONObject(resp);
-                if (json.getString("msg").equals("success")) {
-                    String img = json.getJSONObject("data").getString("image");
-                    sendMsg(msgData, "ok,画质修复成功!\n图片发送中ing...\n链接:" + img);
-                    sendImgFromUrl(msgData, img);
-                } else {
-                    sendMsg(msgData, json.getString("msg"));
-                }
-            } else {
-                sendMsg(msgData, "请附带图片链接\n例如：画质修复https://xxx.jpg");
-            }
-            return;
-        }
-
-        if (text.startsWith("抠头像") || text.startsWith("扣头像")) {
-            if (msgData.atList != null && !msgData.atList.isEmpty()) {
-                int max = Math.min(msgData.atList.size(), 10);
-                for (int i = 0; i < max; i++) {
-                    String at = msgData.atList.get(i);
-                    String avatarUrl = "https://q2.qlogo.cn/headimg_dl?dst_uin=" + at + "&spec=640";
-                    String url = MY_WEB + "koutu.php?url=" + java.net.URLEncoder.encode(avatarUrl, "UTF-8");
-                    String resp = HttpUtils.get(url);
-                    if (resp == null) continue;
-                    org.json.JSONObject json = new org.json.JSONObject(resp);
-                    if (json.getString("msg").equals("success")) {
-                        String img = json.getJSONObject("data").getString("image");
-                        sendMsg(msgData, "ok,[atUin=" + at + "]抠图成功!\n抠图图片发送中ing...\n链接:" + img);
-                        sendImgFromUrl(msgData, img);
+            try {
+                if (function.equals("羽化圆形")) {
+                    circleCutWithShadowAndBlur(tempSrc, outPath);
+                    if (new File(outPath).exists()) {
+                        sendImg(msgData, outPath);
                     } else {
-                        sendMsg(msgData, json.getString("msg"));
-                    }
-                    Thread.sleep(500);
-                }
-            } else {
-                String rest = text.substring(3).trim();
-                if (rest.matches("\\d{5,11}")) {
-                    String avatarUrl = "https://q2.qlogo.cn/headimg_dl?dst_uin=" + rest + "&spec=640";
-                    String url = MY_WEB + "koutu.php?url=" + java.net.URLEncoder.encode(avatarUrl, "UTF-8");
-                    String resp = HttpUtils.get(url);
-                    if (resp == null) {
-                        sendMsg(msgData, "请求失败");
-                        return;
-                    }
-                    org.json.JSONObject json = new org.json.JSONObject(resp);
-                    if (json.getString("msg").equals("success")) {
-                        String img = json.getJSONObject("data").getString("image");
-                        sendMsg(msgData, "ok,抠图成功!\n抠图图片发送中ing...\n链接:" + img);
-                        sendImgFromUrl(msgData, img);
-                    } else {
-                        sendMsg(msgData, json.getString("msg"));
+                        sendMsg(msgData, "处理失败");
                     }
                 } else {
-                    sendMsg(msgData, "请@某人或附带QQ号\n例如：抠头像123456");
+                    makeImage(function, tempSrc, matPath, outPath);
+                    if (new File(outPath).exists()) {
+                        sendImg(msgData, outPath);
+                    } else {
+                        sendMsg(msgData, "处理失败");
+                    }
                 }
+            } finally {
+                // 处理失败也要清理 cache/images 里的临时图
+                new File(tempSrc).delete();
+                new File(outPath).delete();
             }
-            return;
         }
     }
 
@@ -428,15 +337,6 @@ public class ImageFeature implements ColdRainFeature {
             case "六边形头像":
                 pinpic(matPath, imgPath, 0.355f, 0.355f, 0.4989f, 0.499f, 360f, outPath);
                 break;
-        }
-    }
-
-    private void sendImgFromUrl(MsgData msgData, String url) {
-        try {
-            if (url == null || url.isEmpty()) return;
-            MsgTool.sendPic(msgData.peerUin, url, msgData.type);
-        } catch (Exception e) {
-            LogUtils.e(e);
         }
     }
 

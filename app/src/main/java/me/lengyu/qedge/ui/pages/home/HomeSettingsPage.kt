@@ -88,6 +88,7 @@ import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.Toasts
+import me.lengyu.qedge.hook.item.ProtoBufferInterceptor
 import me.lengyu.qedge.utils.dexkit.DexKitCache
 import me.lengyu.qedge.utils.dexkit.DexKitFinder
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
@@ -103,10 +104,21 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material3.CircularProgressIndicator
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.BitmapFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import android.net.Uri
+import android.os.Environment
+import androidx.compose.runtime.rememberCoroutineScope
+import me.lengyu.qedge.utils.ZipUtil
 
 @Composable
 internal fun HomePage(
@@ -292,6 +304,14 @@ internal fun HomePage(
                 SettingGap(12)
 
                 SettingSwitchItem(
+                    title = HomeRowText.MULTI_SELECT_RECALL,
+                    checked = state.multiSelectRecall,
+                    onCheckedChange = callbacks.onMultiSelectRecallToggle
+                )
+
+                SettingGap(12)
+
+                SettingSwitchItem(
                     title = HomeRowText.COPY_ARK_MESSAGE,
                     checked = state.copyArkMessage,
                     onCheckedChange = callbacks.onCopyArkMessageToggle
@@ -391,43 +411,6 @@ internal fun HomePage(
                 }
 
                 SettingGap(12)
-                SettingGroupDivider()
-                SettingGap(12)
-
-                val scriptEntryLabel = ChatSettingLoader.ENTRY_OPTIONS[state.chatSettingEntry] ?: state.chatSettingEntry
-                SettingClickItem(
-                    title = HomeRowText.CHAT_SCRIPT_ENTRY,
-                    subtitle = "当前「$scriptEntryLabel」· 长按聊天页对应按钮打开脚本菜单（重启QQ生效），点击更改",
-                    onClick = callbacks.onChatSettingEntryClick
-                )
-
-                SettingGap(20)
-                SettingGroupDivider()
-                SettingGap(16)
-                SettingSwitchItem(
-                    title = HomeRowText.MEDIA_PANEL,
-                    checked = state.mediaPanelEnabled,
-                    onCheckedChange = callbacks.onMediaPanelToggle
-                )
-                SettingGap(12)
-                // 入口选择行：开关关闭时禁用（点击弹纵向单选弹窗，两入口重合时红字警告）
-                val mediaEnabled = state.mediaPanelEnabled
-                val mediaEntryLabel = MediaPanelLoader.ENTRY_OPTIONS[state.mediaPanelEntry] ?: state.mediaPanelEntry
-                val entryConflict = state.chatSettingEntry == state.mediaPanelEntry
-                SettingClickItem(
-                    title = HomeRowText.MEDIA_PANEL_ENTRY,
-                    subtitle = if (entryConflict)
-                        "脚本菜单与综合面板入口均为「$mediaEntryLabel」，长按会冲突，请错开 · 点击更改"
-                    else
-                        "当前「$mediaEntryLabel」· 点击更改",
-                    enabled = mediaEnabled,
-                    subtitleColor = if (entryConflict)
-                        colors.accentRed.copy(alpha = if (mediaEnabled) 1f else 0.5f)
-                    else null,
-                    onClick = callbacks.onMediaPanelEntryClick
-                )
-
-                SettingGap(4)
 
                 SettingSwitchItem(
                     title = HomeRowText.FORCE_INPUT_NO_LIMIT,
@@ -513,6 +496,14 @@ internal fun HomePage(
                         title = HomeRowText.CHECKIN_DELETE_AFTER,
                         checked = state.qzoneCheckinDeleteAfter,
                         onCheckedChange = callbacks.onCheckinDeleteAfterToggle
+                    )
+
+                    SettingGap(12)
+
+                    SettingClickItem(
+                        title = HomeRowText.CHECKIN_IMAGE,
+                        subtitle = state.qzoneCheckinImage.ifEmpty { "默认图片，点击自定义" },
+                        onClick = callbacks.onCheckinImageClick
                     )
 
                     SettingGap(12)
@@ -891,19 +882,206 @@ internal fun HomePage(
         CompositionLocalProvider(LocalHomeCardSearchText provides homeCardSearchText("card_module_config")) {
             ModuleConfigCard(
                 expanded = expanded,
-                onToggle = { toggleCard("card_module_config") }
+                onToggle = { toggleCard("card_module_config") },
+                state = state,
+                callbacks = callbacks
             )
         }
+        }
+
+        item(key = "card_quick_actions") {
+            if (!isCardVisibleForSearch(searchQuery, "card_quick_actions")) return@item
+            val expanded = searching || expandedCard == "card_quick_actions"
+            CompositionLocalProvider(LocalHomeCardSearchText provides homeCardSearchText("card_quick_actions")) {
+                QuickActionsCard(
+                    expanded = expanded,
+                    onToggle = { toggleCard("card_quick_actions") }
+                )
+            }
         }
     }
 }
 
 /**
- * 模块配置卡片：展示 DexKit 缓存缺失情况（缺的标红），并提供「重建缓存」按钮。
+ * 打开 mqqapi 链接。
+ *
+ * 不走 QRoute.api(IJumpApi)：部分 QQ 版本 base.apk 里的 QRoute 没有静态 api(Class)，
+ * 直接调用会抛 NoSuchMethodError。这里改为交给 QQ 自己的 JumpActivity 解析 mqqapi，
+ * 效果与外部应用点 scheme 链接一致。
+ */
+private fun jumpQQUrl(url: String) {
+    val activity = QQCurrentEnv.getActivity() ?: throw IllegalStateException("当前不在 QQ 界面")
+    val uri = Uri.parse(url)
+    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+        setClassName(activity.packageName, "com.tencent.mobileqq.activity.JumpActivity")
+    }
+    try {
+        activity.startActivity(intent)
+    } catch (e: ActivityNotFoundException) {
+        // 极少数版本没有该 Activity，退化为让系统按 scheme 自行匹配
+        LogUtils.e("QuickActions", "JumpActivity not found, fallback to scheme intent")
+        activity.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(activity.packageName))
+    }
+}
+
+/**
+ * 快捷功能卡片：常用操作的入口集合（打开群主页、打开用户主页）。
+ */
+@Composable
+private fun QuickActionsCard(expanded: Boolean, onToggle: () -> Unit) {
+    val colors = QEdgeTheme.colors
+    var showJoinGroup by remember { mutableStateOf(false) }
+    var showUserProfile by remember { mutableStateOf(false) }
+    var protoCapture by remember {
+        mutableStateOf(ModuleConfig.getBoolean(ProtoBufferInterceptor.KEY_ENABLE, false))
+    }
+    var protoFilter by remember {
+        mutableStateOf(
+            ModuleConfig.getString(ProtoBufferInterceptor.KEY_FILTER, ProtoBufferInterceptor.DEFAULT_FILTER)
+        )
+    }
+    var showProtoFilter by remember { mutableStateOf(false) }
+    val protoFilterCount = remember(protoFilter) {
+        protoFilter.split(',', '\n', ';', ' ').count { it.isNotBlank() }
+    }
+
+    HomeAccordionCard(expanded = expanded, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            CardHeader(
+                title = HomeRowText.CARD_QUICK_ACTIONS,
+                expanded = expanded,
+                onClick = onToggle
+            )
+            CollapsibleContent(expanded) {
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider(color = colors.textSecondary.copy(alpha = 0.08f))
+                Spacer(Modifier.height(16.dp))
+                SettingClickItem(
+                    title = HomeRowText.FORCE_OPEN_GROUP,
+                    subtitle = "输入群号，直接打开该群的主页",
+                    onClick = { showJoinGroup = true }
+                )
+                SettingGap(12)
+                SettingClickItem(
+                    title = HomeRowText.FORCE_OPEN_PROFILE,
+                    subtitle = "输入 QQ 号，直接打开该用户的主页",
+                    onClick = { showUserProfile = true }
+                )
+                SettingGap(12)
+                // 日志输出目录：写清楚绝对路径，用户可直接复制后用文件管理器/电脑查找
+                val pbLogPath = remember { QQCurrentEnv.getHostPath() + "QEdge/log/ProtoBuffer/" }
+                val pbCtx = androidx.compose.ui.platform.LocalContext.current
+                SettingSwitchItem(
+                    title = HomeRowText.PROTO_BUFFER_CAPTURE,
+                    subtitle = "拦截 QQ 收发的 WupBuffer 并解析为 JSON，输出目录 $pbLogPath，点击复制",
+                    checked = protoCapture,
+                    onCheckedChange = { enabled ->
+                        protoCapture = enabled
+                        ModuleConfig.putBoolean(ProtoBufferInterceptor.KEY_ENABLE, enabled)
+                        Toasts.toast(if (enabled) "包体拦截已开启" else "包体拦截已关闭")
+                    },
+                    onClick = {
+                        try {
+                            val cm = pbCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("path", pbLogPath))
+                            Toasts.toast("已复制日志目录")
+                        } catch (e: Exception) {
+                            LogUtils.e("QuickActions", "copy proto buffer path error: ${e.message}")
+                        }
+                    }
+                )
+                SettingGap(12)
+                SettingClickItem(
+                    title = HomeRowText.PROTO_BUFFER_FILTER,
+                    subtitle = "当前 $protoFilterCount 条，点击编辑不解析的噪音 serviceCmd",
+                    onClick = { showProtoFilter = true }
+                )
+            }
+        }
+    }
+
+    HomeUinInputDialog(
+        show = showJoinGroup,
+        title = "强制打开群主页",
+        subtitle = "输入群号，确认后直接打开该群的主页",
+        label = "群号",
+        placeholder = "请输入群号",
+        onDismiss = { showJoinGroup = false },
+        onConfirm = { groupUin ->
+            val url = "mqqapi://card/show_pslcard?src_type=internal&version=1" +
+                "&uin=$groupUin&card_type=group"
+            runCatching { jumpQQUrl(url) }
+                .onFailure { Toasts.toast("打开群主页失败：" + (it.message ?: "未知错误")) }
+        }
+    )
+
+    HomeUinInputDialog(
+        show = showUserProfile,
+        title = "强制打开主页",
+        subtitle = "输入 QQ 号，确认后直接打开该用户的主页",
+        label = "QQ 号",
+        placeholder = "请输入 QQ 号",
+        onDismiss = { showUserProfile = false },
+        onConfirm = { uin ->
+            val url = "mqqapi://card/show_pslcard?src_type=internal" +
+                "&source=sharecard&version=1&uin=$uin"
+            runCatching { jumpQQUrl(url) }
+                .onFailure { Toasts.toast("打开主页失败：" + (it.message ?: "未知错误")) }
+        }
+    )
+
+    HomeWebJsAllowlistDialog(
+        show = showProtoFilter,
+        current = protoFilter,
+        title = "包体拦截过滤列表",
+        subtitle = "这些 serviceCmd 的收发包不解析内容，只记长度摘要到 to_filtered.log / from_filtered.log；" +
+            "每行一个，也可用英文逗号分隔；留空表示全部解析",
+        placeholder = "例如：TianShu.GetAds,CliLogSvc.UploadReq",
+        onDismiss = { showProtoFilter = false },
+        onConfirm = { value ->
+            protoFilter = value
+            ModuleConfig.putString(ProtoBufferInterceptor.KEY_FILTER, value)
+            showProtoFilter = false
+            Toasts.toast("过滤列表已保存")
+        }
+    )
+}
+
+/** 备份时跳过的 QEdge 根目录子文件夹：缓存、日志、临时文件、媒体文件 */
+private val BACKUP_EXCLUDED_DIRS = setOf("cache", "log", "temp", "media")
+
+/**
+ * 把模块数据目录（宿主外部数据目录下的 QEdge/）整体压缩为 zip，
+ * 存到 Documents/QQ/ 下，返回生成的压缩包绝对路径。
+ */
+private fun backupModuleData(): String {
+    val source = File(QQCurrentEnv.getHostPath() + "QEdge/")
+    if (!source.isDirectory) throw IllegalStateException("没有找到模块数据目录")
+    val targetDir = File(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+        "QQ"
+    )
+    if (!targetDir.exists() && !targetDir.mkdirs()) {
+        throw IllegalStateException("创建备份目录失败")
+    }
+    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    val target = File(targetDir, "QEdge_backup_$stamp.zip")
+    ZipUtil.fileToZip(source.absolutePath, target.absolutePath, BACKUP_EXCLUDED_DIRS)
+    return target.absolutePath
+}
+
+/**
+ * 模块配置卡片：展示 DexKit 缓存缺失情况（缺的标红），并提供「重建缓存」「数据备份」按钮。
  * 样式全部走 QEdgeTheme.colors，自动适配明暗主题与自定义背景图模式。
  */
 @Composable
-private fun ModuleConfigCard(expanded: Boolean, onToggle: () -> Unit) {
+private fun ModuleConfigCard(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    state: HomePageState,
+    callbacks: HomePageCallbacks
+) {
     val colors = QEdgeTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -911,6 +1089,8 @@ private fun ModuleConfigCard(expanded: Boolean, onToggle: () -> Unit) {
     var missingKeys by remember { mutableStateOf<List<String>>(emptyList()) }
     var rebuilding by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
+    var backingUp by remember { mutableStateOf(false) }
+    val backupScope = rememberCoroutineScope()
 
     // 仅在展开时扫描缓存状态：expectedKeys 要读 HookRegistry 并构建查询，放 IO 线程
     LaunchedEffect(expanded, refreshTick) {
@@ -995,6 +1175,68 @@ private fun ModuleConfigCard(expanded: Boolean, onToggle: () -> Unit) {
                         }
                         if (started) rebuilding = true
                     }
+                )
+
+                SettingGap(12)
+
+                SettingClickItem(
+                    title = HomeRowText.DATA_BACKUP,
+                    subtitle = if (backingUp) "正在打包数据，请稍候…"
+                    else "把模块数据目录打包成 zip 保存到 Documents/QQ/",
+                    enabled = !backingUp,
+                    onClick = {
+                        if (backingUp) return@SettingClickItem
+                        backingUp = true
+                        backupScope.launch(Dispatchers.IO) {
+                            try {
+                                val zip = backupModuleData()
+                                Toasts.toast("备份成功：$zip")
+                            } catch (e: Throwable) {
+                                LogUtils.e("ModuleConfigCard", "backup failed: " + e.message)
+                                Toasts.toast("备份失败：" + (e.message ?: "未知错误"))
+                            } finally {
+                                withContext(Dispatchers.Main) { backingUp = false }
+                            }
+                        }
+                    }
+                )
+
+                SettingGap(20)
+                SettingGroupDivider()
+                SettingGap(16)
+
+                val scriptEntryLabel = ChatSettingLoader.ENTRY_OPTIONS[state.chatSettingEntry] ?: state.chatSettingEntry
+                SettingClickItem(
+                    title = HomeRowText.CHAT_SCRIPT_ENTRY,
+                    subtitle = "当前「$scriptEntryLabel」· 长按聊天页对应按钮打开脚本菜单（重启QQ生效），点击更改",
+                    onClick = callbacks.onChatSettingEntryClick
+                )
+
+                SettingGap(20)
+                SettingGroupDivider()
+                SettingGap(16)
+
+                SettingSwitchItem(
+                    title = HomeRowText.MEDIA_PANEL,
+                    checked = state.mediaPanelEnabled,
+                    onCheckedChange = callbacks.onMediaPanelToggle
+                )
+                SettingGap(12)
+                // 入口选择行：开关关闭时禁用（点击弹纵向单选弹窗，两入口重合时红字警告）
+                val mediaEnabled = state.mediaPanelEnabled
+                val mediaEntryLabel = MediaPanelLoader.ENTRY_OPTIONS[state.mediaPanelEntry] ?: state.mediaPanelEntry
+                val entryConflict = state.chatSettingEntry == state.mediaPanelEntry
+                SettingClickItem(
+                    title = HomeRowText.MEDIA_PANEL_ENTRY,
+                    subtitle = if (entryConflict)
+                        "脚本菜单与综合面板入口均为「$mediaEntryLabel」，长按会冲突，请错开 · 点击更改"
+                    else
+                        "当前「$mediaEntryLabel」· 点击更改",
+                    enabled = mediaEnabled,
+                    subtitleColor = if (entryConflict)
+                        colors.accentRed.copy(alpha = if (mediaEnabled) 1f else 0.5f)
+                    else null,
+                    onClick = callbacks.onMediaPanelEntryClick
                 )
             }
         }

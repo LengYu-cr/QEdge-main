@@ -31,7 +31,7 @@
 | 输入框无字数限制 | ✅ | ✅ | 解除聊天输入框字数限制（重启 QQ 生效） |
 | 强制显示全屏按钮 | ✅ | ✅ | 强制显示输入框全屏按钮 |
 | 聊天页脚本菜单入口 | ✅ | ✅ | 长按聊天页指定按钮（默认「更多功能」）打开脚本菜单，入口可在首页切换（重启 QQ 生效） |
-| 综合面板（表情/语音/视频） | ✅ | ✅ [待确认] | 长按聊天页指定按钮（默认「相册」）打开表情 / 语音 / 视频综合面板，入口可配置且需与脚本菜单入口错开 |
+| 综合面板（表情/语音/视频） | ✅ | ✅ [待确认] | 长按聊天页指定按钮（默认「相册」）打开表情 / 语音 / 视频综合面板，入口可配置且需与脚本菜单入口错开；「QQ收藏表情」支持多选上传到服务器图床 |
 | 原生表情包下载 | ✅ | ❌ | 解除 QQ 原生表情包下载通道限制（DexKit 定位判定方法，开启后图片会带「超级QQ秀表情」标签） |
 | APK.1 识别为安装包 | ✅ | ✅ | 宿主把别人发来的 APK 改名为 `xxx.apk.1`（本地重名落盘为 `xxx.apk (1).1`）时，仍按安装包显示并可直接安装 |
 | 屏蔽聊天页 Q宠 | ✅ | ❌ | 拦截会话页 / 单聊页贴边 Q宠 的创建，也不再双击进入 Q宠主页（QQ 9.3.30+） |
@@ -92,7 +92,7 @@
 
 ### 🧩 在线脚本平台
 
-- **双脚本引擎**：Java（BeanShell `main.java`）+ JS（Rhino `main.js`，es6/解释执行），两者共享同一套 `PluginMethod` 宿主 API（180+）
+- **双脚本引擎**：Java（rbsh `main.java`，Rust 实现 `librbsh.so`，兼容完整 Java 语法）+ JS（Rhino `main.js`，es6/解释执行），两者共享同一套 `PluginMethod` 宿主 API（180+）
 - 脚本 ZIP 上传自动校验 `info.prop` 字段（脚本名 / ID / 版本号 / 作者 / `type`），`desc.txt` 作为介绍从 ZIP 内部读取
 - 同一脚本 ID + 版本号**无论作者都驳回**
 - 用户反馈系统：用户提交反馈 → 管理员回复处理结果 → 用户侧可见处理状态与回复
@@ -105,6 +105,18 @@
 - 扫码（复用 Secluded 的 `get_qrcode.php` / `verify_login.php`）登录后刷在线时长，约 2 小时自动从服务器端下线
 - 服务器端定时任务：每日 00:00 自动上线（`hangup_auto_online.php`）、每 10 分钟检测超时下线（`hangup_check.php`）
 - 自动上线失败记录原因并可通过 `isOnline.php?uin=` 查询在线状态
+
+### 🐟 大肥鱼AI（冷雨）
+
+- **独立开关**：冷雨Java 页顶部「大肥鱼AI」卡片，`ai_enabled` 默认关闭；总开关关闭时连 `/指令` 也不响应
+- **多模型接入**：OpenAI 兼容接口（默认 `https://api.deepseek.com/chat/completions` + `deepseek-flash`），面板可改 API 地址 / Key / 模型 / 人设 / TTS 音色
+- **触发方式**：群内 @ 必回、未 @ 按概率（`/rate` 调整，默认 5%）、代管必回；私聊代管必回，可选「私聊允许非代管触发」；面板另可开关「允许自己触发」（默认关）
+- **Function Calling**：92 个工具（发文本/图片/语音/视频/文件/卡片/引用、群管、查询、记忆、配置、文件、HTTP、TTS、生图、表情包）；禁言 / 踢人 / 改名等管理员工具对普通群友直接拒绝
+- **AI 表情库**：`save_emo` / `list_emo` / `send_emo` / `del_emo`，路径 / 描述 / 类型 / md5 存 `emo/meta.json`，只把有描述的条目列给 AI，发送走表情小图而非大图
+- **消息理解**：语音 `[语音]3" 你好`、视频 `[视频]5"`、表情 `[Emoji]xxx`、戳一戳 `[被戳]` / `[戳一戳]`；纯空消息（无文字无图）直接跳过，不浪费 token
+- **生图自审**：`generate_image` 只提交任务立即返回，出图后回排到该会话让 AI 自己审一遍，审核回合禁止再次提交
+- **会话记忆**：每会话最多 20 条历史，`/clear` 清空；`/memory 名字 内容` 写入长期记忆
+- **指令**（仅代管）：`/on` `/off`（含 `all`）、`/rate`、`/unlimitedAt` `/limitedAt`、`/clear`、`/memory`、`/help`
 
 ### 🎵 音乐点歌（冷雨）
 
@@ -177,11 +189,15 @@
 ```
 QEdge/
 ├── app/
+│   ├── src/main/java/me/lengyu/rbsh/engine/  # rbsh 引擎门面（BshEngine / NativeBsh / JavaBridge → librbsh.so）
 │   └── src/main/java/me/lengyu/qedge/
 │       ├── MainActivity.kt / LauncherActivity.kt  # 独立首页（桌面图标 / 模块设置入口）/ 启动页
 │       ├── activity/               # SettingActivity（模块内页）+ ThemeHelper
 │       ├── common/                 # ModuleScope（协程/线程调度）
-│       ├── coldrain/               # 冷雨 QQ 机器人核心（21 功能策略 + 菜单，ColdRainCore + features/）
+│       ├── coldrain/               # 冷雨 QQ 机器人核心（21 功能策略 + 菜单 + 大肥鱼AI）
+│       │   ├── ColdRainCore.java / ColdRainFeature.java
+│       │   ├── ai/ColdRainAi.java  # 大肥鱼AI（触发 / 上下文 / 生图编排）
+│       │   └── features/           # At / 群管 / 签到 / 天气 / 点歌 / 解析 等功能策略
 │       ├── hook/
 │       │   ├── base/               # BaseHookItem / BaseApiHookItem / BaseSwitchHookItem / BaseClickableHookItem / HookRegistry
 │       │   ├── api/                # 通用 Hook 能力（OnMenuBuild / OnSendMsg / OnQZonePush…）
@@ -241,10 +257,12 @@ QEdge/
 │       │   ├── deviceInfoX/              # com.liuzh.deviceinfo
 │       │   ├── painlessword/             # tech.xiangzi.painless
 │       │   └── woodenletter/             # com.One.WoodenLetter
-│       ├── plugin/                       # 在线脚本引擎（Java(BeanShell) + JS(Rhino) 双引擎）
+│       ├── plugin/                       # 在线脚本引擎（Java(rbsh) + JS(Rhino) 双引擎）
 │       │   ├── JsRuntime.kt              # Rhino JS 运行时（单线程 Executor / ES6 / 解释执行）
 │       │   ├── PluginManager.java / PluginCompiler.java / PluginCallback.java
 │       │   ├── api/PluginMethod.java     # 暴露给脚本的 180+ 宿主 API
+│       │   ├── api/FunctionCalling.java  # AI Function Calling 工具层（92 个工具）
+│       │   ├── api/EmoStore.java         # AI 表情库元数据（emo/meta.json）
 │       │   ├── bean/                     # MsgData / PluginInfo / GroupInfo / MemberInfo / ...
 │       │   └── view/ChatSettingLoader.kt + MediaPanelLoader.kt  # 聊天设置 / 媒体面板入口
 │       ├── ui/

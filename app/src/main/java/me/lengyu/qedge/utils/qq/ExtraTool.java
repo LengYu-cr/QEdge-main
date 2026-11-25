@@ -23,6 +23,9 @@ import com.tencent.mobileqq.troop.activity.TroopAvatarWallEditActivity;
 import com.tencent.mobileqq.app.BaseActivity;
 import com.tencent.mobileqq.app.QQAppInterface;
 import com.tencent.mobileqq.qroute.QRoute;
+import com.tencent.mobileqq.profilecard.api.IProfileDataService;
+import com.tencent.mobileqq.profilecard.api.IProfileProtocolService;
+import com.tencent.mobileqq.data.Card;
 import com.tencent.mobileqq.mini.api.IMiniCallback;
 import com.tencent.mobileqq.mini.share.MiniArkShareAsyncManager;
 import com.tencent.mobileqq.videocodec.ffmpeg.FFmpeg;
@@ -372,6 +375,50 @@ public class ExtraTool {
         return resultHolder[0];
     }
 
+    /**
+     * 获取「推荐好友 / 名片分享」卡片 JSON。
+     * 走 OidbSvcTrpcTcp.0x11ca_0：1 固定子命令 4790，4.1 目标 QQ，4.3 名片跳转链接，6 客户端标识。
+     *
+     * @param uin 目标 QQ
+     * @return 服务端返回的 4.1，即卡片 JSON 字符串（如 {"app":"com.tencent.contact.lua",...}）；
+     *         请求失败返回 null
+     */
+    public static String shareFriend(String uin) {
+        if (uin == null || uin.trim().isEmpty()) {
+            LogUtils.e("ExtraTool", "shareFriend: uin 为空");
+            return null;
+        }
+        String target = uin.trim();
+        try {
+            JSONObject packet = new JSONObject();
+            packet.put("1", 4790);
+            packet.put("2", 0);
+
+            JSONObject inner4 = new JSONObject();
+            inner4.put("1", Long.parseLong(target));
+            inner4.put("3", "mqqapi://card/show_pslcard?src_type=internal&source=sharecard&version=1&uin=" + target);
+            packet.put("4", inner4);
+
+            packet.put("6", "android " + HostInfo.versionName);
+
+            String responseStr = fetchPacket("OidbSvcTrpcTcp.0x11ca_0", packet);
+            if (responseStr == null || responseStr.isEmpty()) {
+                LogUtils.e("ExtraTool", "shareFriend: 请求无响应");
+                return null;
+            }
+            JSONObject respObj4 = new JSONObject(responseStr).optJSONObject("4");
+            Object card = respObj4 != null ? respObj4.opt("1") : null;
+            if (card == null) {
+                LogUtils.e("ExtraTool", "shareFriend: 响应缺少 4.1，" + responseStr);
+                return null;
+            }
+            return String.valueOf(card);
+        } catch (Exception e) {
+            LogUtils.e("ExtraTool", "shareFriend error: " + e.getMessage());
+            return null;
+        }
+    }
+
     public static void groupClockIn(String qun) {
         try {
             JSONObject packet = new JSONObject();
@@ -589,6 +636,13 @@ public class ExtraTool {
     }
 
     public static void sendMusic(String platform, String uin, String title, String desc, String detailUrl, String audio, String img, int mtype) {
+        sendMusic(platform, uin, title, desc, detailUrl, audio, img, mtype, null);
+    }
+
+    /**
+     * @param onFailure 卡片发送失败（含协议回调失败/异常）时回调，可为 null
+     */
+    public static void sendMusic(String platform, String uin, String title, String desc, String detailUrl, String audio, String img, int mtype, Runnable onFailure) {
         try {
             String packageName = "";
             String appid = "";
@@ -675,8 +729,30 @@ public class ExtraTool {
             PacketHelper.sendPacket("OidbSvc.0xb77_9", json, new packetListener() {
                 @Override
                 public void onResult(boolean success, JSONObject json) {
-                    if (!success) {
-                        Toasts.toast("发送音乐卡片失败");
+                    int code = 0;
+                    String msg = "";
+                    try {
+                        code = json.getInt("3");
+                        if (code != 0) {
+                            try {
+                                msg = json.getJSONObject("4").getString("1");
+                            } catch (Exception e) {
+                                LogUtils.e("ExtraTool", "发送音乐卡片失败: " + e.getMessage());
+                            }
+                        }
+                    } catch (Exception e) {
+                        LogUtils.e("ExtraTool", "发送音乐卡片失败: " + e.getMessage());
+                    }
+
+                    if (!success || code != 0) {
+                        if (msg.isEmpty()) {
+                            msg = "发送音乐卡片失败";
+                        } else {
+                            msg = "发送音乐卡片失败(" + msg + ")";
+                        }
+                        LogUtils.e("ExtraTool", msg);
+                        Toasts.toast(msg);
+                        if (onFailure != null) onFailure.run();
                     }
                 }
             });
@@ -684,6 +760,7 @@ public class ExtraTool {
         } catch (Exception e) {
             Toasts.toast("发送音乐卡片失败(报错)");
             LogUtils.e("ExtraTool", "发送音乐卡片失败: " + e.getMessage());
+            if (onFailure != null) onFailure.run();
         }
     }
 
@@ -1467,6 +1544,66 @@ public class ExtraTool {
     }
 
         
+    /**
+     * 获取好友资料卡。
+     * 缓存里没有或等级字段还没拉到（iQQLevel <= 0）时，向服务器请求一次并返回 null，
+     * 下次调用即可从缓存读到完整 card。
+     *
+     * @param uin 目标 QQ
+     * @return 已就绪的 Card；需要等待服务器回包时返回 null
+     */
+    public static Card GetCard(String uin) {
+        return getProfileCard(null, uin);
+    }
+
+    /**
+     * 获取群成员资料卡（带群号，走群场景请求）。
+     *
+     * @param qun 群号
+     * @param uin 目标 QQ
+     * @return 已就绪的 Card；需要等待服务器回包时返回 null
+     */
+    public static Card getCard(String uin) {
+        return getProfileCard(null, uin);
+    }
+
+    public static Card getCard(String qun, String uin) {
+        return getProfileCard(qun, uin);
+    }
+
+    public static Card getProfileCard(String qun, String uin) {
+        if (uin == null || uin.trim().isEmpty()) return null;
+        try {
+            AppRuntime app = (AppRuntime) QQCurrentEnv.getAppRuntime();
+            if (app == null) return null;
+            IProfileDataService profileData = app.getRuntimeService(IProfileDataService.class, "");
+            IProfileProtocolService protocolService = app.getRuntimeService(IProfileProtocolService.class, "");
+            if (profileData == null || protocolService == null) return null;
+            profileData.onCreate(app);
+
+            String target = uin.trim();
+            Card card = profileData.getProfileCard(target, false);
+            if (card == null || card.iQQLevel <= 0) {
+                Bundle bundle = new Bundle();
+                bundle.putLong("selfUin", Long.parseLong(QQCurrentEnv.getCurrentUin()));
+                bundle.putLong("targetUin", Long.parseLong(target));
+                boolean inGroup = qun != null && !qun.trim().isEmpty();
+                if (inGroup) {
+                    bundle.putLong("troopUin", Long.parseLong(qun.trim()));
+                    bundle.putInt("comeFromType", 5);
+                } else {
+                    bundle.putInt("comeFromType", 12);
+                }
+                protocolService.requestProfileCard(bundle);
+                return null;
+            }
+            return card;
+        } catch (Throwable t) {
+            LogUtils.e("ExtraTool", "GetCard error: " + t.getMessage());
+            return null;
+        }
+    }
+
     /**
      * 按路径判断图片格式，返回 jpg/png/gif/bmp 等
      */

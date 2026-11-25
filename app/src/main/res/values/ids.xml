@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 作为 View.setTag(int, Object) 的 key，必须是本应用的资源 id（0x7f...） -->
+    <item name="repeat_icon_tag" type="id" />
+</resources>

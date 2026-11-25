@@ -42,20 +42,22 @@ public class OnTroopJoin extends BaseApiHookItem<OnTroopJoin.TroopJoinListener> 
     private void handleJoin(String troopUin, String memberUid, String adminUid, int joinType) {
         ModuleScope.launchIOJava("OnTroopJoin", () -> {
             try {
-                String memberUin = (memberUid == null || memberUid.isEmpty()) ? "" : FriendTool.getUinFromUid(memberUid);
-                if (memberUin.isEmpty()) {
-                    // uid->uin 可能未就绪，重试几次
-                    for (int i = 0; i < 3; i++) {
-                        Thread.sleep(100);
-                        memberUin = FriendTool.getUinFromUid(memberUid);
-                        if (!memberUin.isEmpty()) break;
-                    }
-                }
-                if (memberUin.isEmpty()) {
-                    LogUtils.e("OnTroopJoin", "memberUin resolve failed: " + memberUid);
+                if (memberUid == null || memberUid.isEmpty() || !memberUid.startsWith("u_")) {
+                    LogUtils.e("OnTroopJoin", "invalid memberUid: " + memberUid + ", troop: " + troopUin);
                     return;
                 }
-                String adminUin = (adminUid == null || adminUid.isEmpty()) ? null : FriendTool.getUinFromUid(adminUid);
+                // 关系链/群成员缓存可能比推送晚一步，多试几次
+                String memberUin = "";
+                for (int i = 0; i < 10 && memberUin.isEmpty(); i++) {
+                    if (i > 0) Thread.sleep(200);
+                    memberUin = FriendTool.getUinFromUidWithCache(memberUid);
+                }
+                if (memberUin.isEmpty()) {
+                    LogUtils.e("OnTroopJoin", "memberUin resolve failed: " + memberUid + ", troop: " + troopUin);
+                    memberUin = memberUid;
+                }
+                String adminUin = (adminUid == null || adminUid.isEmpty()) ? null : FriendTool.getUinFromUidWithCache(adminUid);
+                if (adminUin != null && adminUin.isEmpty()) adminUin = null;
                 JoinData data = new JoinData(troopUin, memberUin, joinType, memberUid, adminUin, adminUid);
                 // LogUtils.i("OnTroopJoin", "join data: " + data.toString());
                 notifyListeners(data);

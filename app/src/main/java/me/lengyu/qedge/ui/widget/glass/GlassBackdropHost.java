@@ -46,8 +46,8 @@ public final class GlassBackdropHost {
     /** 导航条高度（dp），与 LiquidBottomTabs 的 64dp 托盘一致。 */
     public static final float NAV_HEIGHT_DP = 64f;
 
-    /** 导航条左右外边距（dp）。 */
-    private static final float NAV_SIDE_MARGIN_DP = 12f;
+    /** 导航条左右外边距（dp）：留出比页面边框更宽的余量，让导航条整体收在边框内侧。 */
+    private static final float NAV_SIDE_MARGIN_DP = 50f;
 
     /** 导航条与系统导航栏之间的距离（dp）。 */
     private static final float NAV_BOTTOM_GAP_DP = 10f;

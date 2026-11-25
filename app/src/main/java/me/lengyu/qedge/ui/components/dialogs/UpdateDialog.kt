@@ -53,7 +53,7 @@ class UpdateDialog(
             setGravity(Gravity.CENTER)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-            setDimAmount(0.35f)
+            setDimAmount(0.26f)
         }
     }
 
@@ -98,8 +98,7 @@ private fun UpdateContent(
                 .padding(horizontal = 24.dp)
                 .fillMaxWidth()
                 .heightIn(max = maxHeight.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(colors.cardBackground)
+                .glassDialogSurface(RoundedCornerShape(24.dp))
                 .padding(vertical = 24.dp)
                 .verticalScroll(rememberScrollState())
         ) {

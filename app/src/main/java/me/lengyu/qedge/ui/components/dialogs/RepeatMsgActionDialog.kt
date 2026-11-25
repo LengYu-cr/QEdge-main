@@ -10,9 +10,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,11 +22,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -35,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.lengyu.qedge.ui.core.compatibility.XposedComposeDialog
@@ -70,8 +73,8 @@ class RepeatMsgActionDialog(
             setGravity(Gravity.CENTER)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-            // 不使用暗色遮罩背景（状态栏透明由基类统一处理）
-            setDimAmount(0f)
+            // 遮罩降到 0.26，保留页面自定义背景可透视（状态栏透明由基类统一处理）
+            setDimAmount(0.26f)
         }
     }
 
@@ -129,12 +132,15 @@ private fun RepeatMsgActionContent(
                 enter = scaleIn(tween(250, delayMillis = 50), initialScale = 0.92f) + fadeIn(tween(200)),
                 exit = scaleOut(tween(150), targetScale = 0.92f) + fadeOut(tween(150))
             ) {
+                val shape = RoundedCornerShape(22.dp)
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(0.86f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(colors.cardBackground)
-                        .padding(vertical = 20.dp)
+                        // 收窄：窄屏按比例，宽屏封顶 300dp，避免整块太宽
+                        .fillMaxWidth(0.78f)
+                        .widthIn(max = 300.dp)
+                        .glassDialogSurface(shape)
+                        .border(0.5.dp, colors.textSecondary.copy(alpha = 0.12f), shape)
+                        .padding(vertical = 16.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -142,21 +148,27 @@ private fun RepeatMsgActionContent(
                 ) {
                     Text(
                         text = title,
-                        fontSize = 18.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp)
+                            .padding(horizontal = 20.dp)
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        thickness = 0.5.dp,
+                        color = colors.textSecondary.copy(alpha = 0.12f)
+                    )
+
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 360.dp)
+                            .heightIn(max = 340.dp)
                     ) {
                         itemsIndexed(actions) { index, action ->
                             if (index > 0) {
@@ -178,27 +190,27 @@ private fun RepeatMsgActionContent(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(colors.accentBlue)
+                            .padding(horizontal = 20.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.textSecondary.copy(alpha = 0.08f))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                                indication = ripple(color = colors.ripple),
                                 onClick = onDismiss
                             )
-                            .padding(vertical = 13.dp),
+                            .padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "取消",
-                            fontSize = 16.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color.White
+                            color = colors.textPrimary
                         )
                     }
                 }
@@ -214,27 +226,34 @@ private fun ActionRow(
     subtitleColor: Color,
     onClick: () -> Unit
 ) {
+    val colors = QEdgeTheme.colors
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Start
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(color = colors.ripple),
+                onClick = onClick
+            )
+            .padding(horizontal = 20.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = action.title,
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
                 color = titleColor
             )
             if (!action.subtitle.isNullOrEmpty()) {
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = action.subtitle,
                     fontSize = 12.sp,
-                    color = subtitleColor
+                    color = subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

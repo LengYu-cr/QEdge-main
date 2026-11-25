@@ -22,8 +22,8 @@ android {
         applicationId = "me.lengyu.qedge"
         minSdk = 28
         targetSdk = 37
-        versionCode = 33
-        versionName = "0.3.3"
+        versionCode = 38
+        versionName = "0.3.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -125,8 +125,6 @@ dependencies {
     implementation(libs.protobuf.javalite)
     // legacy xposed api
     compileOnly(libs.xposed)
-    // dx
-    implementation(libs.dalvik.dx)
     // rhino js engine
     implementation(libs.rhino)
     // qq stub

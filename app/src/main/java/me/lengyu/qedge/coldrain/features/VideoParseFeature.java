@@ -16,9 +16,6 @@ import me.lengyu.qedge.utils.qq.MsgTool;
  */
 public class VideoParseFeature implements ColdRainFeature {
 
-    private static final String MY_API = "https://api.yuafeng.cn/";
-    private static final String MY_WEB = "https://api.yuafeng.cn/API/ly/";
-
     @Override
     public boolean shouldHandle(MsgData msgData) {
         if (msgData.msg == null || msgData.msg.isEmpty()) return false;
@@ -31,11 +28,11 @@ public class VideoParseFeature implements ColdRainFeature {
         if (text.contains("https://www.douyin.com/user/")) return true;
         if (text.contains("https://v.kuaishou.com/")) return true;
         if (text.contains("https://b23.tv/")) return true;
-        if (text.contains("http://xhslink.com/")) return true;
-        if (text.contains("https://h5.pipix.com/s/")) return true;
         if (text.contains("https://pd.qq.com/s/")) return true;
         if (text.contains("https://mp.weixin.qq.com/s/")) return true;
         if (text.contains("https://s.viviv.com/")) return true;
+        if (text.contains("xhslink.cn") || text.contains("xhslink.com")
+            || text.contains("xiaohongshu.com") || text.contains("xhs.link")) return true;
         return false;
     }
 
@@ -54,7 +51,7 @@ public class VideoParseFeature implements ColdRainFeature {
             }
             if (enabled) {
                 String menu = "解析菜单:\nTips:1.开启后直接发链接(可加文字)\n" +
-                    "仅支持快手，抖音，小红书，哔哩哔哩，皮皮虾，西瓜视频的视频/图集解析\n" +
+                    "仅支持快手，抖音，哔哩哔哩，西瓜视频，小红书的视频/图集解析\n" +
                     "2.支持QQ小世界解析(转发卡片)\n" +
                     "3.支持微信公众号/QQ频道图集/视频解析\n" +
                     "4.支持抖音用户主页解析";
@@ -91,7 +88,7 @@ public class VideoParseFeature implements ColdRainFeature {
 
         if (text.contains("https://v.douyin.com/") || text.contains("https://qishui.douyin.com/s/") || text.contains("https://www.douyin.com/user/")) {
             String sl = findRealUrl(text);
-            String url = MY_API + "API/ly/dyjx.php?url=" + urlEncode(sl);
+            String url = "https://v.yuafeng.cn/api/douyin?url=" + urlEncode(sl);
             String sj = HttpUtils.get(url);
             if (sj == null || sj.isEmpty()) {
                 sendMsg(msgData, "请求服务器出错");
@@ -223,7 +220,7 @@ public class VideoParseFeature implements ColdRainFeature {
 
         if (text.contains("https://v.kuaishou.com/")) {
             String sl = findRealUrl(text);
-            String url = MY_API + "API/ly/ksjx.php?url=" + urlEncode(sl);
+            String url = "https://v.yuafeng.cn/api/ksjx?url=" + urlEncode(sl);
             String sj = HttpUtils.get(url);
             if (sj == null || sj.isEmpty()) {
                 sendMsg(msgData, "请求服务器出错");
@@ -268,7 +265,7 @@ public class VideoParseFeature implements ColdRainFeature {
         if (text.contains("https://b23.tv/")) {
             String msgs = fetchRedirectUrl(findRealUrl(text));
             try {
-                String url = HttpUtils.get(MY_API + "API/ly/bilibili_jx.php?url=" + urlEncode(msgs));
+                String url = HttpUtils.get("https://v.yuafeng.cn/api/blilibli_jx?url=" + urlEncode(msgs));
                 if (url == null || url.isEmpty()) {
                     sendMsg(msgData, "请求服务器出错");
                     return;
@@ -324,48 +321,9 @@ public class VideoParseFeature implements ColdRainFeature {
             return;
         }
 
-        if (text.contains("http://xhslink.com/") ||
-            text.contains("https://h5.pipix.com/s/")) {
-            String sl = findRealUrl(text);
-            String url = MY_API + "API/ly/spjx.php?url=" + urlEncode(sl);
-            String sj = HttpUtils.get(url);
-            if (sj == null || sj.isEmpty()) {
-                sendMsg(msgData, "请求服务器出错");
-                return;
-            }
-            JSONObject json = new JSONObject(sj);
-            String msg = json.optString("msg");
-            if ("获取成功".equals(msg)) {
-                String data1 = json.getString("data");
-                if (!sj.contains("images")) {
-                    JSONObject json1 = new JSONObject(data1);
-                    String cover = json1.getString("cover");
-                    String video = json1.optString("url", json1.optString("video", ""));
-                    String title = json1.getString("title");
-                    sendMsg(msgData, "[pic=" + cover + "]\n" + title);
-                    if (!video.isEmpty()) {
-                        sendVideo(msgData, video);
-                    }
-                } else {
-                    JSONObject json1 = new JSONObject(data1);
-                    String cover = json1.getString("cover");
-                    JSONArray ttp = json1.getJSONArray("images");
-                    String title = json1.getString("title");
-                    String tp2 = "";
-                    for (int i = 0; i < ttp.length(); i++) {
-                        tp2 += "[pic=" + ttp.getString(i) + "]";
-                    }
-                    sendMsg(msgData, "图片来咯～" + tp2 + "标题:" + title);
-                }
-            } else {
-                sendMsg(msgData, sj);
-            }
-            return;
-        }
-
         if (text.contains("https://pd.qq.com/s/")) {
             String sl = findRealUrl(text);
-            String url = MY_WEB + "pdjx.php?url=" + urlEncode(sl);
+            String url = "https://v.yuafeng.cn/api/pdjx?url=" + urlEncode(sl);
             String sj = HttpUtils.get(url);
             if (sj == null || sj.isEmpty()) {
                 sendMsg(msgData, "请求服务器出错");
@@ -409,7 +367,7 @@ public class VideoParseFeature implements ColdRainFeature {
 
         if (text.contains("https://s.viviv.com/")) {
             String sl = findRealUrl(text);
-            String url = MY_WEB + "hsjx.php?url=" + urlEncode(sl);
+            String url = "https://v.yuafeng.cn/api/hsjx?url=" + urlEncode(sl);
             String sj = HttpUtils.get(url);
             if (sj == null || sj.isEmpty()) {
                 sendMsg(msgData, "请求服务器出错");
@@ -459,9 +417,84 @@ public class VideoParseFeature implements ColdRainFeature {
             return;
         }
 
+        if (text.contains("xhslink.cn") || text.contains("xhslink.com")
+            || text.contains("xiaohongshu.com") || text.contains("xhs.cn") || text.contains("xhs.link")) {
+            String sl = findRealUrl(text);
+            String url = "https://v.yuafeng.cn/api/xhsjx?url=" + urlEncode(sl);
+            String sj = HttpUtils.get(url);
+            if (sj == null || sj.isEmpty()) {
+                sendMsg(msgData, "请求服务器出错");
+                return;
+            }
+            JSONObject json = new JSONObject(sj);
+            String msg = json.optString("msg");
+            if ("获取成功".equals(msg)) {
+                String type = json.optString("type", "");
+                JSONObject data1 = json.getJSONObject("data");
+                String cover = data1.optString("cover", "");
+                String title = data1.optString("title", "");
+                if (title.isEmpty()) title = data1.optString("desc", "");
+                String author = data1.optJSONObject("author") != null
+                    ? data1.getJSONObject("author").optString("name", "未知") : "未知";
+                JSONObject count = data1.optJSONObject("count");
+                String time = data1.optString("time", "");
+                StringBuilder sb = new StringBuilder();
+                if (!cover.isEmpty()) sb.append("[pic=").append(cover).append("]\n");
+                sb.append("标题:").append(title).append("\n作者:").append(author);
+                if (count != null) {
+                    sb.append("\n喜欢数:").append(count.optLong("like", 0));
+                    sb.append("\n评论数:").append(count.optLong("comment", 0));
+                    sb.append("\n分享数:").append(count.optLong("share", 0));
+                    sb.append("\n收藏数:").append(count.optLong("collect", 0));
+                }
+                if (!time.isEmpty()) sb.append("\n发布时间:").append(time);
+                if ("视频".equals(type)) {
+                    int duration = (int) data1.optDouble("duration", 0);
+                    if (duration > 0) {
+                        sb.append("\n时长:").append(String.format("%02d:%02d", duration / 60, duration % 60));
+                    }
+                    sb.append("\n视频发送中...");
+                    sendMsg(msgData, sb.toString());
+                    String video = data1.optString("url", "");
+                    if (video.isEmpty()) video = data1.optString("video", "");
+                    sendVideo(msgData, video);
+                } else {
+                    JSONArray images = data1.optJSONArray("images");
+                    // 实况图的视频与 images 下标一一对应，非实况位置是空字符串
+                    JSONArray lives = data1.optJSONArray("lives");
+                    int imgCount = images != null ? images.length() : 0;
+                    int liveCount = 0;
+                    if (lives != null) {
+                        for (int i = 0; i < lives.length(); i++) {
+                            if (!lives.optString(i, "").isEmpty()) liveCount++;
+                        }
+                    }
+                    sb.append("\n图集发送中...(共").append(imgCount).append("张)");
+                    if (liveCount > 0) {
+                        sb.append("\n实况视频发送中...(共").append(liveCount).append("段)");
+                    }
+                    sendMsg(msgData, sb.toString());
+                    if (images != null) {
+                        for (int i = 0; i < images.length(); i++) {
+                            sendImg(msgData, images.getString(i));
+                        }
+                    }
+                    if (lives != null) {
+                        for (int i = 0; i < lives.length(); i++) {
+                            String live = lives.optString(i, "");
+                            if (!live.isEmpty()) sendVideo(msgData, live);
+                        }
+                    }
+                }
+            } else {
+                sendMsg(msgData, sj);
+            }
+            return;
+        }
+
         if (text.contains("https://mp.weixin.qq.com/s/")) {
             String sl = findRealUrl(text);
-            String url = MY_WEB + "wxjx.php?url=" + urlEncode(sl);
+            String url = "https://v.yuafeng.cn/api/wxgjx?url=" + urlEncode(sl);
             String sj = HttpUtils.get(url);
             if (sj == null || sj.isEmpty()) {
                 sendMsg(msgData, "请求服务器出错");

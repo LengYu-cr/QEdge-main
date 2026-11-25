@@ -8,10 +8,13 @@ import me.lengyu.qedge.utils.ReflectUtils;
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation;
 import me.lengyu.qedge.utils.json.ProtoData;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.lang.reflect.Method;
+import java.util.Iterator;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
 /**
  * @Author 冷雨
  * @Description 监听接收protoBuffer包体
@@ -38,6 +41,103 @@ public class FromServiceMsgDispatcher {
     /** 群成员加入监听(基于 MSFServlet 拦截，只上报进群) */
     public interface TroopJoinListener {
         void onTroopJoin(String troopUin, String memberUid, String adminUid, int joinType);
+    }
+
+    /** 入群信息解析结果 */
+    private static final class JoinInfo {
+        String troopUin;
+        String memberUid;
+        String adminUid;
+        int type;
+    }
+
+    private static final Pattern UID_PATTERN = Pattern.compile("^u_[0-9A-Za-z_-]{6,}$");
+
+    /**
+     * 解析入群信息。字段布局在不同包体里不完全一样：
+     * 1=群号, 3=成员uid(偶尔被嵌套), 4=进群方式(130 主动 / 131 邀请), 5=邀请人uid(可缺省)。
+     */
+    private static JoinInfo parseJoinInfo(JSONObject obj) {
+        if (obj == null) return null;
+        int type = optInt(obj, "4");
+        if (type != 130 && type != 131) return null;
+        long troopUin = optLong(obj, "1");
+        if (troopUin <= 0) return null;
+
+        String memberUid = asUid(obj.opt("3"));
+        if (memberUid == null) {
+            memberUid = findUid(obj, "5");
+        }
+        if (memberUid == null) return null;
+
+        JoinInfo info = new JoinInfo();
+        info.troopUin = String.valueOf(troopUin);
+        info.memberUid = memberUid;
+        info.adminUid = asUid(obj.opt("5"));
+        info.type = type;
+        return info;
+    }
+
+    private static String asUid(Object value) {
+        if (value instanceof String) {
+            String s = (String) value;
+            return UID_PATTERN.matcher(s).matches() ? s : null;
+        }
+        return null;
+    }
+
+    /** 字段 3 不是纯 uid 时，到其它字段里递归找（跳过邀请人字段）。 */
+    private static String findUid(JSONObject obj, String skipKey) {
+        Iterator<String> keys = obj.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (key.equals(skipKey)) continue;
+            String uid = extractUid(obj.opt(key));
+            if (uid != null) return uid;
+        }
+        return null;
+    }
+
+    private static String extractUid(Object value) {
+        if (value instanceof String) {
+            return asUid(value);
+        }
+        if (value instanceof JSONObject) {
+            JSONObject o = (JSONObject) value;
+            Iterator<String> keys = o.keys();
+            while (keys.hasNext()) {
+                String uid = extractUid(o.opt(keys.next()));
+                if (uid != null) return uid;
+            }
+        } else if (value instanceof JSONArray) {
+            JSONArray arr = (JSONArray) value;
+            for (int i = 0; i < arr.length(); i++) {
+                String uid = extractUid(arr.opt(i));
+                if (uid != null) return uid;
+            }
+        }
+        return null;
+    }
+
+    /** 单值或 repeated 字段都取第一个整数值。 */
+    private static int optInt(JSONObject obj, String key) {
+        Object value = obj.opt(key);
+        if (value instanceof Number) return ((Number) value).intValue();
+        if (value instanceof JSONArray && ((JSONArray) value).length() > 0) {
+            Object first = ((JSONArray) value).opt(0);
+            if (first instanceof Number) return ((Number) first).intValue();
+        }
+        return 0;
+    }
+
+    private static long optLong(JSONObject obj, String key) {
+        Object value = obj.opt(key);
+        if (value instanceof Number) return ((Number) value).longValue();
+        if (value instanceof JSONArray && ((JSONArray) value).length() > 0) {
+            Object first = ((JSONArray) value).opt(0);
+            if (first instanceof Number) return ((Number) first).longValue();
+        }
+        return 0;
     }
 
     public static void registerListener(DispatcherListener listener) {
@@ -115,30 +215,28 @@ public class FromServiceMsgDispatcher {
                             }
                         }
 
-                        // 群成员加入：ontype=33 且 type=131(进群)才上报，退群(130)忽略
+                        // 群成员加入：ontype=33 且 type=130/131 才上报，退群(其它 type)忽略
                         if (!joinListeners.isEmpty()) {
                             try {
                                 JSONObject top1 = json.optJSONObject("1");
                                 if (top1 != null) {
                                     JSONObject msgType = top1.optJSONObject("2");
-                                    int ontype = msgType != null ? msgType.optInt("1", 0) : 0;
+                                    int ontype = msgType != null ? optInt(msgType, "1") : 0;
                                     if (ontype == 33) {
                                         JSONObject json3 = top1.optJSONObject("3");
                                         if (json3 != null) {
+                                            // 主格式是 3.2；部分版本入群信息直接挂在 3 上
                                             JSONObject joinInfo = json3.optJSONObject("2");
-                                            if (joinInfo != null && joinInfo.has("3") && joinInfo.opt("5") instanceof String) {
-                                                int type = joinInfo.optInt("4", 0);
-                                                // 130=主动加入群, 131=邀请进群，两者都是入群事件
-                                                if (type == 130 || type == 131) {
-                                                    String troopUin = String.valueOf(joinInfo.optLong("1"));
-                                                    String memberUid = joinInfo.optString("3");
-                                                    String adminUid = joinInfo.optString("5");
-                                                    for (TroopJoinListener l : joinListeners) {
-                                                        try {
-                                                            l.onTroopJoin(troopUin, memberUid, adminUid, type);
-                                                        } catch (Throwable e) {
-                                                            LogUtils.e(TAG, "join dispatch error: " + e.getMessage());
-                                                        }
+                                            JoinInfo info = parseJoinInfo(joinInfo);
+                                            if (info == null) {
+                                                info = parseJoinInfo(json3);
+                                            }
+                                            if (info != null) {
+                                                for (TroopJoinListener l : joinListeners) {
+                                                    try {
+                                                        l.onTroopJoin(info.troopUin, info.memberUid, info.adminUid, info.type);
+                                                    } catch (Throwable e) {
+                                                        LogUtils.e(TAG, "join dispatch error: " + e.getMessage());
                                                     }
                                                 }
                                             }

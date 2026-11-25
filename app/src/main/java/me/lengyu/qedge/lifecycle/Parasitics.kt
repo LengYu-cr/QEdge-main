@@ -60,6 +60,12 @@ object Parasitics {
 
     private var initialized = false
 
+    /** IPC 代理是否已装好：装好后不必再包，重复包会让代理链越来越长 */
+    @Volatile
+    private var atmHooked = false
+    @Volatile
+    private var pmHooked = false
+
     private fun isTargetActivity(className: String?): Boolean {
         if (className == null) return false
         if (DynamicActivityRegistry.contains(className)) return true
@@ -108,10 +114,10 @@ object Parasitics {
             hookIActivityManager()
             hookIPackageManager(ctx, currentActivityThread)
 
-            // 进程早期（Application.onCreate 后）同步注入模块资源，确保首个 Activity
-            // 渲染前宿主 resources 已能解析 0x69 包的模块资源，避免入口图标/设置页
-            // 因 addLoaders 晚于渲染而抛 ResourcesNotFoundException。
-            runCatching { injectModuleResources(ctx.resources) }
+            // 不在进程早期向 QQ 全局 Resources 注入模块资源：addLoaders 会扰动启动期
+            // 渲染时序，实测触发 QQ 9.3.75 内置浏览器标题栏的渲染竞态（顶部乱码）。
+            // 资源注入改由 ProxyInstrumentation.callActivityOnCreate 按需执行，
+            // 各功能注入点（QQSettingInject/ChatSettingLoader 等）也均有按需调用兜底。
 
             initialized = true
         }
@@ -120,28 +126,34 @@ object Parasitics {
     fun ensureInitialized(ctx: Context) {
         if (!initialized) {
             initForStubActivity(ctx)
-        } else {
-            runCatching {
-                val activityThreadClass = "android.app.ActivityThread".toClass
-                val currentActivityThread =
-                    activityThreadClass.callStaticMethod("currentActivityThread") ?: return
-                
-                val instrumentation =
-                    currentActivityThread.getObject("mInstrumentation") as Instrumentation
-                if (instrumentation !is ProxyInstrumentation) {
-                    currentActivityThread.setObject(
-                        "mInstrumentation",
-                        ProxyInstrumentation(instrumentation)
-                    )
-                }
-                
-                hookIActivityManager()
-                hookIPackageManager(ctx, currentActivityThread)
+            return
+        }
+        // 正常情况下 initForStubActivity 已经把 Instrumentation / IPC 代理都装好了，
+        // 这里是纯粹的重复调用（各功能弹窗前都会调一次），直接返回。
+        // 之前每次都会重新给 IActivityTaskManager / IPackageManager 包一层动态代理，
+        // 代理链随打开次数不断变长，宿主之后每次 IPC 都要穿过整条链，越用越卡。
+        if (atmHooked && pmHooked) return
+        runCatching {
+            val activityThreadClass = "android.app.ActivityThread".toClass
+            val currentActivityThread =
+                activityThreadClass.callStaticMethod("currentActivityThread") ?: return
+
+            val instrumentation =
+                currentActivityThread.getObject("mInstrumentation") as Instrumentation
+            if (instrumentation !is ProxyInstrumentation) {
+                currentActivityThread.setObject(
+                    "mInstrumentation",
+                    ProxyInstrumentation(instrumentation)
+                )
             }
+
+            hookIActivityManager()
+            hookIPackageManager(ctx, currentActivityThread)
         }
     }
 
     private fun hookIActivityManager() {
+        if (atmHooked) return
         val singletonInstance = resolveActivityManagerSingleton() ?: return
         val mInstance = singletonInstance.getObject("mInstance", "android.util.Singleton".toClass)
 
@@ -175,9 +187,11 @@ object Parasitics {
         }
 
         singletonInstance.setObject("mInstance", proxy, "android.util.Singleton".toClass)
+        atmHooked = true
     }
 
     private fun hookIPackageManager(ctx: Context, currentActivityThread: Any) {
+        if (pmHooked) return
         val sPackageManager = currentActivityThread.getObject("sPackageManager")
         val ipmInterface = "android.content.pm.IPackageManager".toClass
 
@@ -206,6 +220,7 @@ object Parasitics {
 
         currentActivityThread.setObject("sPackageManager", proxy)
         ctx.packageManager.setObject("mPM", proxy)
+        pmHooked = true
     }
 
     private fun invokeOriginal(target: Any, method: Method, args: Array<Any?>?): Any? {

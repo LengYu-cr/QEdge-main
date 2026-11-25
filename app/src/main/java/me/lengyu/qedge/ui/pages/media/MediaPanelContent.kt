@@ -93,6 +93,8 @@ import com.tencent.mobileqq.qqaudio.audioplayer.SilkPlayer
 import com.tencent.mobileqq.utils.SilkCodecWrapper
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
 import me.lengyu.qedge.R
+import me.lengyu.qedge.ui.components.dialogs.GlassDialog
+import me.lengyu.qedge.ui.components.dialogs.glassDialogSurface
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -132,7 +134,10 @@ fun MediaPanelContent(contact: MediaPanelLoader.PanelContact, onDismiss: () -> U
     var galleryFolder by remember { mutableStateOf<File?>(null) }
     var galleryFolders by remember { mutableStateOf<List<File>>(emptyList()) }
 
-    // 导航：0=主界面 1=本地图库 2=某合集详情
+    // QQ 收藏表情（本地图库里的「合集」入口），预览优先本地路径，文件不存在时用链接
+    var favEmos by remember { mutableStateOf<List<MediaPanelLoader.FavEmo>>(emptyList()) }
+
+    // 导航：0=主界面 1=本地图库 2=某合集详情 3=QQ收藏表情
     var nav by remember { mutableIntStateOf(0) }
     var currentCollection by remember { mutableStateOf<MediaPanelLoader.MediaCollection?>(null) }
     var collectionItems by remember { mutableStateOf<List<MediaPanelLoader.MediaItem>>(emptyList()) }
@@ -210,6 +215,10 @@ fun MediaPanelContent(contact: MediaPanelLoader.PanelContact, onDismiss: () -> U
             }
             galleryFolders = folders
             galleryFiles = files
+            // 根目录顺便预读一次收藏表情数量，供入口行显示
+            if (folder == null && favEmos.isEmpty()) {
+                favEmos = withContext(Dispatchers.IO) { MediaPanelLoader.FavEmoRepo.list() }
+            }
         } else if (nav == 2 && currentCollection != null) {
             val c = currentCollection
             if (c != null) {
@@ -217,6 +226,8 @@ fun MediaPanelContent(contact: MediaPanelLoader.PanelContact, onDismiss: () -> U
                     MediaPanelLoader.MediaApi.fetchCollectionItems(c.name, "img")
                 }
             }
+        } else if (nav == 3) {
+            favEmos = withContext(Dispatchers.IO) { MediaPanelLoader.FavEmoRepo.list() }
         }
     }
 
@@ -295,8 +306,11 @@ fun MediaPanelContent(contact: MediaPanelLoader.PanelContact, onDismiss: () -> U
                     galleryFolder = galleryFolder,
                     collection = currentCollection,
                     collectionItems = collectionItems,
+                    favEmos = favEmos,
                     onOpenLocal = { galleryFolder = null; nav = 1 },
                     onOpenCollection = { c -> currentCollection = c; nav = 2 },
+                    onOpenFav = { nav = 3 },
+                    onBackFav = { nav = 1 },
                     onEnterFolder = { galleryFolder = it },
                     onLeaveFolder = {
                         galleryFolder = galleryFolder?.parentFile
@@ -305,6 +319,16 @@ fun MediaPanelContent(contact: MediaPanelLoader.PanelContact, onDismiss: () -> U
                     onBack = { nav = 0; currentCollection = null; galleryFolder = null },
                     onTapItem = { detail = DetailTarget.Network(it) },
                     onTapLocal = { detail = DetailTarget.Local(it) },
+                    onTapFav = { key ->
+                        val emo = favEmos.firstOrNull { it.emoPath == key || it.url == key }
+                        if (emo != null) {
+                            detail = if (emo.url.isNotEmpty()) {
+                                DetailTarget.Network(emo.url)
+                            } else {
+                                DetailTarget.Local(File(emo.preview))
+                            }
+                        }
+                    },
                     onLongSend = { sendImage(it) },
                     onSearch = { searchType = "img"; searchMode = true }
                 )
@@ -402,13 +426,17 @@ private fun EmojiPanel(
     galleryFolder: File?,
     collection: MediaPanelLoader.MediaCollection?,
     collectionItems: List<MediaPanelLoader.MediaItem>,
+    favEmos: List<MediaPanelLoader.FavEmo>,
     onOpenLocal: () -> Unit,
     onOpenCollection: (MediaPanelLoader.MediaCollection) -> Unit,
+    onOpenFav: () -> Unit,
+    onBackFav: () -> Unit,
     onEnterFolder: (File) -> Unit,
     onLeaveFolder: () -> Unit,
     onBack: () -> Unit,
     onTapItem: (String) -> Unit,
     onTapLocal: (File) -> Unit,
+    onTapFav: (String) -> Unit,
     onLongSend: (String) -> Unit,
     onSearch: () -> Unit
 ) {
@@ -420,6 +448,12 @@ private fun EmojiPanel(
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var showTagDialog by remember { mutableStateOf(false) }
+    // 上传目标：false = 本地图库，true = QQ 收藏表情
+    var uploadFav by remember { mutableStateOf(false) }
+
+    // QQ 收藏表情多选上传状态
+    var favSelecting by remember { mutableStateOf(false) }
+    var favSelected by remember { mutableStateOf(setOf<String>()) }
 
     // 网络图集多选下载状态
     var netSelecting by remember { mutableStateOf(false) }
@@ -465,6 +499,18 @@ private fun EmojiPanel(
         MediaPanelLoader.MediaUploader.upload(collection, paths, tags, "img", uin)
     }
 
+    fun doFavUpload(collection: String, tags: List<String>) {
+        if (favSelected.isEmpty() || collection.isEmpty()) return
+        val emos = favEmos.filter { it.emoPath.ifEmpty { it.url } in favSelected }
+        if (emos.isEmpty()) return
+        val uin = QQCurrentEnv.getCurrentUin()
+        favSelected = emptySet()
+        favSelecting = false
+        showTagDialog = false
+        Toasts.toast("收藏表情开始上传 ${emos.size} 张，可关闭面板等待完成")
+        MediaPanelLoader.MediaUploader.uploadFavEmos(collection, emos, tags, uin)
+    }
+
     Box(Modifier.fillMaxSize()) {
         when (nav) {
             1 -> {
@@ -506,7 +552,7 @@ private fun EmojiPanel(
                                     .combinedClickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
-                                        onClick = { selecting = true }
+                                        onClick = { selecting = true; uploadFav = false }
                                     )
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center
@@ -518,6 +564,36 @@ private fun EmojiPanel(
                                     color = androidx.compose.ui.graphics.Color.White
                                 )
                             }
+                        }
+                    }
+                    // 根目录下多一个「QQ收藏表情」合集入口
+                    if (galleryFolder == null) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.cardBackground)
+                                .combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onOpenFav
+                                )
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "QQ收藏表情",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Spacer(Modifier.weight(1f))
+                            if (favEmos.isNotEmpty()) {
+                                Text("${favEmos.size}", fontSize = 12.sp, color = colors.textSecondary)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("›", fontSize = 18.sp, color = colors.textSecondary)
                         }
                     }
                     if (galleryFiles.isEmpty() && galleryFolders.isEmpty()) {
@@ -663,6 +739,101 @@ private fun EmojiPanel(
                 }
             }
         }
+        3 -> {
+            // QQ 收藏表情：预览优先本地文件，本地不存在时用链接
+            Column(Modifier.fillMaxSize()) {
+                PanelHeader(
+                    if (favEmos.isEmpty()) "QQ收藏表情" else "QQ收藏表情 (${favEmos.size})",
+                    {
+                        favSelecting = false
+                        favSelected = emptySet()
+                        showTagDialog = false
+                        onBackFav()
+                    }
+                )
+                if (!favSelecting && favEmos.isNotEmpty()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.accentBlue)
+                            .combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { favSelecting = true }
+                            )
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "上传表情",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = androidx.compose.ui.graphics.Color.White
+                        )
+                    }
+                }
+                if (favEmos.isEmpty()) {
+                    EmptyHint("暂无收藏表情")
+                } else {
+                    val favRows = remember(favEmos) { favEmos.chunked(5) }
+                    LazyColumn(
+                        Modifier.weight(1f).padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(
+                            favRows,
+                            key = { row -> "fav:" + row.first().md5 + row.first().emoPath }
+                        ) { row ->
+                            MediaThumbRow(
+                                row.map { MediaCell(it.emoPath.ifEmpty { it.url }, it.preview, null) },
+                                onTap = { cell ->
+                                    if (favSelecting) {
+                                        favSelected = if (cell.key in favSelected) {
+                                            favSelected - cell.key
+                                        } else {
+                                            favSelected + cell.key
+                                        }
+                                    } else {
+                                        onTapFav(cell.key)
+                                    }
+                                },
+                                onLong = { cell ->
+                                    if (!favSelecting) onLongSend(cell.key)
+                                },
+                                isMarked = { cell -> cell.key in favSelected }
+                            )
+                        }
+                    }
+                }
+                if (favSelecting) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        DetailButton("取消", colors.textSecondary, Modifier.weight(1f)) {
+                            favSelecting = false
+                            favSelected = emptySet()
+                        }
+                        DetailButton(
+                            "上传 (${favSelected.size})",
+                            colors.accentBlue,
+                            Modifier.weight(1f)
+                        ) {
+                            if (favSelected.isEmpty()) {
+                                Toasts.toast("请先选择要上传的表情")
+                            } else {
+                                uploadFav = true
+                                showTagDialog = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
         else -> {
             // 主界面：本地图库 + 热门合集
             val collectionRows = remember(collections) { collections.chunked(5) }
@@ -723,8 +894,10 @@ private fun EmojiPanel(
         }
         if (showTagDialog) {
             UploadTagDialog(
-                count = selected.size,
-                onConfirm = { c, t -> doUpload(c, t) },
+                count = if (uploadFav) favSelected.size else selected.size,
+                onConfirm = { c, t ->
+                    if (uploadFav) doFavUpload(c, t) else doUpload(c, t)
+                },
                 onDismiss = { showTagDialog = false }
             )
         }
@@ -1528,7 +1701,7 @@ private fun MediaDetailDialog(
     Box(
         Modifier
             .fillMaxSize()
-            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.4f))
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.2f))
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1540,8 +1713,7 @@ private fun MediaDetailDialog(
         Column(
             Modifier
                 .fillMaxWidth(0.85f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.background)
+                .glassDialogSurface(RoundedCornerShape(20.dp))
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1748,7 +1920,7 @@ private fun AudioDetailDialog(
     Box(
         Modifier
             .fillMaxSize()
-            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.4f))
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.2f))
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1759,8 +1931,7 @@ private fun AudioDetailDialog(
         Column(
             Modifier
                 .fillMaxWidth(0.85f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.background)
+                .glassDialogSurface(RoundedCornerShape(20.dp))
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2260,7 +2431,7 @@ private fun RenameDialog(
 ) {
     val colors = QEdgeTheme.colors
     var text by remember { mutableStateOf(oldName) }
-    Dialog(
+    GlassDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
@@ -2271,8 +2442,7 @@ private fun RenameDialog(
         Column(
             Modifier
                 .fillMaxWidth(0.85f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.background)
+                .glassDialogSurface(RoundedCornerShape(20.dp))
                 .padding(20.dp)
         ) {
             Text("重命名", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
@@ -2518,7 +2688,7 @@ private fun UploadTagDialog(
     Box(
         Modifier
             .fillMaxSize()
-            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.4f))
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.2f))
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2529,8 +2699,7 @@ private fun UploadTagDialog(
         Column(
             Modifier
                 .fillMaxWidth(0.85f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.background)
+                .glassDialogSurface(RoundedCornerShape(20.dp))
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

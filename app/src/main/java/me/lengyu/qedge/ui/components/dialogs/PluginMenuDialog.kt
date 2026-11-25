@@ -59,7 +59,7 @@ class PluginMenuDialog(
             setGravity(Gravity.CENTER)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-            setDimAmount(0.6f)
+            setDimAmount(0.26f)
         }
     }
 
@@ -93,7 +93,7 @@ private fun PluginMenuContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.6f))
+                .background(Color.Black.copy(alpha = 0.18f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -109,8 +109,7 @@ private fun PluginMenuContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth(0.88f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(colors.cardBackground)
+                        .glassDialogSurface(RoundedCornerShape(24.dp))
                         .padding(vertical = 20.dp)
                         .verticalScroll(rememberScrollState())
                         .clickable(

@@ -53,7 +53,7 @@ public class WelcomeJoinFeature implements ColdRainFeature {
             sb.append("进群欢迎设置：\n");
             sb.append("状态：").append(enabled ? "开启" : "关闭").append("\n");
             sb.append("欢迎语：").append(msg).append("\n\n");
-            sb.append("发送【进群欢迎开/关】开启或关闭\n");
+            sb.append("发送【开启进群欢迎/关闭进群欢迎】开启或关闭\n");
             sb.append("发送【设置进群欢迎 内容】设置欢迎语\n");
             sb.append("可用变量：{qq} 新成员QQ\n");
             core.reply(msgData, sb.toString());

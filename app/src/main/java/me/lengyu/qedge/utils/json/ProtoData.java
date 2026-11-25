@@ -106,12 +106,19 @@ public class ProtoData {
                             String decoded = new String(subBytes, StandardCharsets.UTF_8);
                             byte[] reEncoded = decoded.getBytes(StandardCharsets.UTF_8);
                             if (Arrays.equals(subBytes, reEncoded)) {
-                                ProtoData sub_data = new ProtoData();
-                                sub_data.fromBytes(subBytes);
-                                if (isLikelyString(sub_data, subBytes)) {
+                                // 纯可打印 ASCII 必然是字符串：uid(如 u_xxx)/url/名字。
+                                // 否则这类文本会被 protobuf 解析成“垃圾子消息”，
+                                // 上层只能拿到 {"6":...,"14":...} 这种 JSON，原始文本丢失。
+                                if (isPlainText(subBytes)) {
                                     putValue(fieldNumber, decoded);
                                 } else {
-                                    putValue(fieldNumber, sub_data);
+                                    ProtoData sub_data = new ProtoData();
+                                    sub_data.fromBytes(subBytes);
+                                    if (isLikelyString(sub_data, subBytes)) {
+                                        putValue(fieldNumber, decoded);
+                                    } else {
+                                        putValue(fieldNumber, sub_data);
+                                    }
                                 }
                             } else {
                                 ProtoData sub_data = new ProtoData();
@@ -139,6 +146,20 @@ public class ProtoData {
             }
         } catch (Exception ignored) {
         }
+    }
+
+    /** 全部字节都是可打印 ASCII 时按字符串处理，避免 uid/链接被误解析成子消息。 */
+    private static boolean isPlainText(byte[] bytes) {
+        if (bytes.length < 2) {
+            return false;
+        }
+        for (byte value : bytes) {
+            int c = value & 0xFF;
+            if (c < 0x20 || c > 0x7E) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean isLikelyString(ProtoData parsed, byte[] originalBytes) {

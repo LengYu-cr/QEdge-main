@@ -59,6 +59,8 @@ object LevelBoost : BaseApiHookItem<LevelBoost.Listener>() {
     const val SP_SPACE_BROWSE_ENABLED = "space_browse_enabled"
     /** 空间签到发布成功后删除说说开关（默认关闭） */
     const val SP_CHECKIN_DELETE_AFTER = "qzone_checkin_delete_after"
+    /** 空间签到配图直链，空则用默认图片 */
+    const val SP_CHECKIN_IMAGE = "qzone_checkin_image"
     /** 定时说说发布成功后删除开关（默认关闭） */
     const val SP_MOOD_DELETE_AFTER = "qzone_mood_delete_after"
     /** 发布后删除说说的延迟（毫秒） */
@@ -122,6 +124,8 @@ object LevelBoost : BaseApiHookItem<LevelBoost.Listener>() {
         .takeIf { HH_MM_REGEX.matches(it) } ?: "08:30"
     fun getMoodText(): String = ModuleConfig.getString(SP_MOOD_TEXT, "").trim()
         .ifEmpty { "今天也要加油哦~" }
+    /** 空间签到配图直链，空字符串表示使用内置默认图片 */
+    fun getCheckinImage(): String = ModuleConfig.getString(SP_CHECKIN_IMAGE, "").trim()
 
     /** SP 跨进程幂等：今天是否已做完某个任务 */
     private fun isDoneToday(prefix: String, today: String): Boolean =
@@ -342,7 +346,7 @@ object LevelBoost : BaseApiHookItem<LevelBoost.Listener>() {
         if (!checkinRunning.compareAndSet(false, true)) return
         Thread {
             runCatching {
-                val (ok, tid) = QZoneLikeTool.qzoneClockIn()
+                val (ok, tid) = QZoneLikeTool.qzoneClockIn(imageUrl = getCheckinImage())
                 if (ok) {
                     markDoneToday(SP_PREFIX_CHECKIN_DONE, today)
                     deleteAfterPublish(isCheckinDeleteAfter(), tid)

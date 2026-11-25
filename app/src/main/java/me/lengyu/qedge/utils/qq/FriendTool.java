@@ -8,6 +8,7 @@ import com.tencent.mobileqq.app.CardHandler;
 import com.tencent.mobileqq.addfriend.api.IDelFriendService;
 import com.tencent.common.app.BaseApplicationImpl;
 import com.tencent.qqnt.ntrelation.friendsinfo.api.IFriendsInfoService;
+import com.tencent.qqnt.troopmemberlist.cache.ITroopMemberCacheService;
 import com.tencent.relation.common.api.IRelationNTUinAndUidApi;
 import me.lengyu.qedge.plugin.bean.FriendInfo;
 import me.lengyu.qedge.utils.LogUtils;
@@ -96,6 +97,29 @@ public class FriendTool {
             LogUtils.e(e);
         }
         return uid;
+    }
+
+    /**
+     * uid -> uin，关系链查不到时再查群成员缓存。
+     * 新成员刚入群时关系链可能还没写入，群成员缓存往往已经有映射；两边都没有返回空串。
+     */
+    public static String getUinFromUidWithCache(String uid) {
+        String uin = getUinFromUid(uid);
+        if (uin != null && !uin.isEmpty() && isValidUin(uin)) {
+            return uin;
+        }
+        try {
+            ITroopMemberCacheService cache = QQServiceHelper.getRuntimeService(ITroopMemberCacheService.class);
+            if (cache != null) {
+                String cached = cache.getUinFromUid(uid);
+                if (cached != null && !cached.isEmpty()) {
+                    return cached;
+                }
+            }
+        } catch (Throwable e) {
+            LogUtils.e(e);
+        }
+        return "";
     }
 
     public static void sendZan(String uin, int num) {

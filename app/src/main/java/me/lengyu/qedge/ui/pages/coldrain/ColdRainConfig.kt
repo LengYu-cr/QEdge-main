@@ -28,6 +28,8 @@ object ColdRainConfig {
         }
     }
 
+    fun isReady(): Boolean = isInitialized
+
     fun getBoolean(key: String, default: Boolean = false): Boolean {
         return me.lengyu.qedge.coldrain.ColdRainCore.getInstance().getConfigBoolean(key, default)
     }
@@ -96,8 +98,6 @@ object ColdRainConfig {
         FeatureItem("feature_weather", "天气系统", "天气预报查询", "工具"),
         FeatureItem("feature_hourly", "整点报时", "群内整点报时", "工具"),
         FeatureItem("feature_video_parse", "视频解析", "短视频平台无水印解析", "工具"),
-        FeatureItem("feature_image_menu", "图片菜单", "随机图片、表情、壁纸", "娱乐"),
-        FeatureItem("feature_video_menu", "视频菜单", "抖音快手B站搜索、随机视频", "娱乐"),
         FeatureItem("feature_music", "音乐菜单", "音乐搜索和点歌功能", "娱乐"),
         FeatureItem("feature_image", "图片功能", "头像处理：阴影头像、羽化头像等", "工具"),
         FeatureItem("feature_avatar_menu", "头像菜单", "上传头像、上传封面", "工具"),

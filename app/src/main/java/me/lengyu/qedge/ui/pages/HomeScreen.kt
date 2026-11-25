@@ -96,6 +96,7 @@ import me.lengyu.qedge.ui.pages.home.HomeGlassBarSizeDialog
 import me.lengyu.qedge.ui.pages.home.HomeVoiceSpeedDialog
 import me.lengyu.qedge.ui.pages.home.HomeWebJsAllowlistDialog
 import me.lengyu.qedge.ui.pages.home.HomeQLogRedirectDialog
+import me.lengyu.qedge.ui.pages.home.HomeCheckinImageDialog
 import me.lengyu.qedge.ui.pages.home.HomeMoodScheduleDialog
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
@@ -205,10 +206,12 @@ fun HomeScreen(
     onDownloadClick: (OnlinePluginItem) -> Unit,
     onDocClick: () -> Unit,
     onFileManagerClick: () -> Unit,
-    onColdRainClick: () -> Unit
+    onColdRainClick: () -> Unit,
+    initialTab: Int = 0,
+    onTabChange: (Int) -> Unit = {}
 ) {
     val colors = QEdgeTheme.colors
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(initialTab) }
 
     var onlinePlugins by remember { mutableStateOf<List<OnlinePluginItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
@@ -228,6 +231,7 @@ fun HomeScreen(
     var videoToBubble by remember { mutableStateOf(ModuleConfig.getBoolean("video_to_bubble", false)) }
     var antiPokeDelay by remember { mutableStateOf(ModuleConfig.getBoolean("anti_poke_delay", false)) }
     var preventRecall by remember { mutableStateOf(ModuleConfig.getBoolean("prevent_recall", false)) }
+    var multiSelectRecall by remember { mutableStateOf(ModuleConfig.getBoolean("multi_select_recall", false)) }
     var copyArkMessage by remember { mutableStateOf(ModuleConfig.getBoolean("copy_ark_message", false)) }
     var longClickSendCard by remember { mutableStateOf(ModuleConfig.getBoolean("long_click_send_card", false)) }
     var repeatMsg by remember { mutableStateOf(ModuleConfig.getBoolean("repeat_msg", false)) }
@@ -352,6 +356,7 @@ fun HomeScreen(
     var profileAutoLikeBack by remember { mutableStateOf(ModuleConfig.getBoolean("profile_auto_like_back", false)) }
     var qzoneCheckinEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_CHECKIN_ENABLED, false)) }
     var qzoneCheckinDeleteAfter by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_CHECKIN_DELETE_AFTER, false)) }
+    var qzoneCheckinImage by remember { mutableStateOf(LevelBoost.getCheckinImage()) }
     var dailySignEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_DAILY_SIGN_ENABLED, false)) }
     var bigVipCheckinEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_BIGVIP_CHECKIN_ENABLED, false)) }
     var levelBoostEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_LEVEL_BOOST_ENABLED, false)) }
@@ -362,6 +367,7 @@ fun HomeScreen(
     var moodText by remember { mutableStateOf(LevelBoost.getMoodText()) }
     var showCommentDialog by remember { mutableStateOf(false) }
     var showMoodConfigDialog by remember { mutableStateOf(false) }
+    var showCheckinImageDialog by remember { mutableStateOf(false) }
     var showImageSummaryDialog by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showChatEntryDialog by remember { mutableStateOf(false) }
@@ -479,6 +485,7 @@ fun HomeScreen(
                 onFileManagerClick()
             } else {
                 selectedTab = index
+                onTabChange(index)
                 expandedPanel = 0
                 if (index == 1 && onlinePlugins.isEmpty()) {
                     loadOnlinePlugins()
@@ -686,6 +693,7 @@ fun HomeScreen(
                             timArkCardBypass = timArkCardBypass,
                             profileAutoLikeBack = profileAutoLikeBack,
                             preventRecall = preventRecall,
+                            multiSelectRecall = multiSelectRecall,
                             copyArkMessage = copyArkMessage,
                             longClickSendCard = longClickSendCard,
                             repeatMsg = repeatMsg,
@@ -737,6 +745,7 @@ fun HomeScreen(
                             bgImageUri = bgImageUri,
                             qzoneCheckinEnabled = qzoneCheckinEnabled,
                             qzoneCheckinDeleteAfter = qzoneCheckinDeleteAfter,
+                            qzoneCheckinImage = qzoneCheckinImage,
                             dailySignEnabled = dailySignEnabled,
                             bigVipCheckinEnabled = bigVipCheckinEnabled,
                             levelBoostEnabled = levelBoostEnabled,
@@ -793,6 +802,10 @@ fun HomeScreen(
                             onPreventRecallToggle = {
                                 preventRecall = it
                                 Thread { ModuleConfig.putBoolean("prevent_recall", it) }.start()
+                            },
+                            onMultiSelectRecallToggle = {
+                                multiSelectRecall = it
+                                Thread { ModuleConfig.putBoolean("multi_select_recall", it) }.start()
                             },
                             onCopyArkMessageToggle = {
                                 copyArkMessage = it
@@ -1020,6 +1033,7 @@ fun HomeScreen(
                                 qzoneCheckinDeleteAfter = it
                                 Thread { ModuleConfig.putBoolean(LevelBoost.SP_CHECKIN_DELETE_AFTER, it) }.start()
                             },
+                            onCheckinImageClick = { showCheckinImageDialog = true },
                             onDailySignToggle = {
                                 dailySignEnabled = it
                                 Thread { ModuleConfig.putBoolean(LevelBoost.SP_DAILY_SIGN_ENABLED, it) }.start()
@@ -1157,6 +1171,17 @@ fun HomeScreen(
                     ModuleConfig.putString(LevelBoost.SP_MOOD_TIME, t)
                     ModuleConfig.putString(LevelBoost.SP_MOOD_TEXT, txt)
                 }.start()
+            }
+        )
+
+        HomeCheckinImageDialog(
+            show = showCheckinImageDialog,
+            currentUrl = qzoneCheckinImage,
+            onDismiss = { showCheckinImageDialog = false },
+            onConfirm = { url ->
+                qzoneCheckinImage = url
+                showCheckinImageDialog = false
+                Thread { ModuleConfig.putString(LevelBoost.SP_CHECKIN_IMAGE, url) }.start()
             }
         )
 

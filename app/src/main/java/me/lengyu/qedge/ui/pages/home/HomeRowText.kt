@@ -66,13 +66,16 @@ internal object HomeRowText {
     @field:RowText(title = "防撤回", subtitle = "拦截QQ消息撤回，已撤回的消息依然可见", card = "card_chat")
     val PREVENT_RECALL = "防撤回"
 
+    @field:RowText(title = "解除多选撤回上限", subtitle = "多选消息后点击撤回，一次性撤回全部选中消息", card = "card_chat")
+    val MULTI_SELECT_RECALL = "解除多选撤回上限"
+
     @field:RowText(title = "复制卡片消息", subtitle = "在卡片上方显示长按复制按钮，长按复制JSON", card = "card_chat")
     val COPY_ARK_MESSAGE = "复制卡片消息"
 
     @field:RowText(title = "长按发送发卡片", subtitle = "长按发送按钮将输入框内JSON作为卡片消息发送", card = "card_chat")
     val LONG_CLICK_SEND_CARD = "长按发送发卡片"
 
-    @field:RowText(title = "消息复读", subtitle = "点击复读，长按可复制链接、查看原始消息", card = "card_chat")
+    @field:RowText(title = "消息复读", subtitle = "点击可复读，长按可复制链接、查看原始消息、解析视频分享链接", card = "card_chat")
     val REPEAT_MSG = "消息复读"
 
     @field:RowText(title = "AI表情标签", subtitle = "发送纯表情包时自动带上AI表情标签", card = "card_chat")
@@ -92,15 +95,6 @@ internal object HomeRowText {
 
     @field:RowText(title = "TIM卡片阻断绕过", subtitle = "解除低版本TIM对Ark卡片跳转的限制", card = "card_chat")
     val TIM_ARK_CARD_BYPASS = "TIM卡片阻断绕过"
-
-    @field:RowText(title = "聊天页脚本菜单入口", subtitle = "长按聊天页对应按钮打开脚本菜单（重启QQ生效），点击更改", card = "card_chat")
-    val CHAT_SCRIPT_ENTRY = "聊天页脚本菜单入口"
-
-    @field:RowText(title = "综合面板（表情/语音/视频）", subtitle = "打开后长按聊天页对应按钮打开综合面板", card = "card_chat")
-    val MEDIA_PANEL = "综合面板（表情/语音/视频）"
-
-    @field:RowText(title = "综合面板入口", subtitle = "长按聊天页对应按钮打开综合面板，点击更改", card = "card_chat")
-    val MEDIA_PANEL_ENTRY = "综合面板入口"
 
     @field:RowText(title = "解除输入框字数上限", subtitle = "解除聊天输入框字数限制，可输入超长文本（重启QQ生效）", card = "card_chat")
     val FORCE_INPUT_NO_LIMIT = "解除输入框字数上限"
@@ -167,6 +161,9 @@ internal object HomeRowText {
 
     @field:RowText(title = "空间等级签到", subtitle = "自动执行空间打卡 +0.5天", card = "card_level")
     val QZONE_CHECKIN = "空间等级签到"
+
+    @field:RowText(title = "签到配图", subtitle = "自定义空间签到说说的配图，点击设置", card = "card_level")
+    val CHECKIN_IMAGE = "签到配图"
 
     @field:RowText(title = "签到后删除说说", subtitle = "签到成功 5 秒后自动删除该条说说，默认关闭", card = "card_level")
     val CHECKIN_DELETE_AFTER = "签到后删除说说"
@@ -250,11 +247,38 @@ internal object HomeRowText {
 
     // ==================== 模块配置 ====================
 
-    @field:RowText(title = "模块配置", subtitle = "DexKit 缓存状态检查与重建", card = "card_module_config", cardHeader = true)
+    @field:RowText(title = "模块配置", subtitle = "DexKit 缓存状态检查与重建、数据备份、聊天页面板与脚本入口", card = "card_module_config", cardHeader = true)
     val CARD_MODULE_CONFIG = "模块配置"
 
     @field:RowText(title = "重建 DexKit 缓存", subtitle = "清除当前缓存并重新扫描宿主方法，缺失项会列在上方", card = "card_module_config")
     val REBUILD_DEXKIT_CACHE = "重建 DexKit 缓存"
+
+    @field:RowText(title = "数据备份", subtitle = "把模块数据打包到 Documents/QQ/（跳过 cache/log/temp/media）", card = "card_module_config")
+    val DATA_BACKUP = "数据备份"
+
+    @field:RowText(title = "聊天页脚本菜单入口", subtitle = "长按聊天页对应按钮打开脚本菜单（重启QQ生效），点击更改", card = "card_module_config")
+    val CHAT_SCRIPT_ENTRY = "聊天页脚本菜单入口"
+
+    @field:RowText(title = "综合面板（表情/语音/视频）", subtitle = "打开后长按聊天页对应按钮打开综合面板", card = "card_module_config")
+    val MEDIA_PANEL = "综合面板（表情/语音/视频）"
+
+    @field:RowText(title = "综合面板入口", subtitle = "长按聊天页对应按钮打开综合面板，点击更改", card = "card_module_config")
+    val MEDIA_PANEL_ENTRY = "综合面板入口"
+
+    @field:RowText(title = "快捷功能", subtitle = "一些常用操作的快捷入口", card = "card_quick_actions", cardHeader = true)
+    val CARD_QUICK_ACTIONS = "快捷功能"
+
+    @field:RowText(title = "强制打开群主页", subtitle = "输入群号，直接打开该群的主页", card = "card_quick_actions")
+    val FORCE_OPEN_GROUP = "强制打开群主页"
+
+    @field:RowText(title = "强制打开主页", subtitle = "输入 QQ 号，直接打开该用户的主页", card = "card_quick_actions")
+    val FORCE_OPEN_PROFILE = "强制打开主页"
+
+    @field:RowText(title = "包体拦截", subtitle = "拦截 QQ 收发包体并解析为 JSON，保存到 log/ProtoBuffer/", card = "card_quick_actions")
+    val PROTO_BUFFER_CAPTURE = "包体拦截"
+
+    @field:RowText(title = "包体拦截过滤列表", subtitle = "不解析的噪音 serviceCmd，收发包只记长度摘要", card = "card_quick_actions")
+    val PROTO_BUFFER_FILTER = "包体拦截过滤列表"
 }
 
 /** 全部注解：key -> 注解，lazy 扫描 [HomeRowText] 的字段构建一次 */

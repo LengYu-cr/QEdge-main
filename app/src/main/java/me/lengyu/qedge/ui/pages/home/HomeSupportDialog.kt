@@ -1,6 +1,5 @@
 package me.lengyu.qedge.ui.pages.home
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,26 +10,26 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import me.lengyu.qedge.R
+import me.lengyu.qedge.ui.components.dialogs.GlassDialog
+import me.lengyu.qedge.ui.components.dialogs.glassDialogSurface
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 
 @Composable
 internal fun HomeSupportDialog(onDismiss: () -> Unit) {
     val colors = QEdgeTheme.colors
 
-    Dialog(onDismissRequest = onDismiss) {
+    GlassDialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 620.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(colors.cardBackground)
+                .glassDialogSurface(RoundedCornerShape(24.dp))
                 .padding(22.dp)
                 .verticalScroll(rememberScrollState())
         ) {
@@ -44,7 +43,7 @@ internal fun HomeSupportDialog(onDismiss: () -> Unit) {
 
             SupportItem(
                 name = "QQ",
-                version = "9.1.67-9.3.75",
+                version = "9.1.67-9.3.80",
                 features = listOf("Java脚本", "文件管理器", "冷雨Java嵌入版", "好玩的模块功能")
             )
             SupportDivider()

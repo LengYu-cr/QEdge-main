@@ -12,8 +12,38 @@ object ModuleConfig {
     private const val SWITCH_CONFIG = "config"
     private const val DATA_CONFIG = "userdata"
 
-    /** 延迟初始化后固定复用，避免每次读配置都拼一次路径字符串 */
-    private val configDir: String by lazy { "${HostInfo.getModuleDataPath()}data/" }
+    /**
+     * 延迟初始化后固定复用，避免每次读配置都拼一次路径字符串。
+     * 第一次访问配置时顺带清扫一次 config.dat 的历史垃圾数据。
+     */
+    private val configDir: String by lazy {
+        val dir = "${HostInfo.getModuleDataPath()}data/"
+        runCatching { pruneStale(dir) }
+        dir
+    }
+
+    /** 每日幂等标记：<前缀>done_yyyyMMdd 只在当天有效，过期的都是垃圾数据 */
+    private val dailyDoneRegex = Regex(".*_done_(\\d{8})$")
+
+    /** 已下线功能遗留的配置键，首次访问时顺手清掉 */
+    private val legacyKeys = setOf("skip_ad_counter", "exp_no_glass", "exp_no_ref")
+
+    /**
+     * 清扫 config.dat：
+     *  - 删除非今天的 <前缀>done_yyyyMMdd 标记（每天签到都会新增一条，不清理会无限堆积）
+     *  - 删除已下线功能的残留键
+     */
+    private fun pruneStale(dir: String) {
+        val today = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+            .format(java.util.Date())
+        JsonConfigUtils.getConfigMap(dir, SWITCH_CONFIG).keys.forEach { key ->
+            val expiredDone = dailyDoneRegex.matchEntire(key)
+                ?.groupValues?.get(1)?.let { it != today } == true
+            if (expiredDone || key in legacyKeys) {
+                JsonConfigUtils.remove(dir, SWITCH_CONFIG, key)
+            }
+        }
+    }
 
     // ---- 开关配置 ----
 

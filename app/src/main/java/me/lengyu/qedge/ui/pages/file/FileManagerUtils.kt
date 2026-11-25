@@ -1,6 +1,7 @@
 package me.lengyu.qedge.ui.pages.file
 
 import me.lengyu.qedge.utils.ModuleConfig
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -8,6 +9,7 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
@@ -17,12 +19,13 @@ object FileManagerUtils {
     private const val KEY_HOME_PATH = "file_manager_home_path"
     private val DEFAULT_QQ_PATH = QQCurrentEnv.getLocalPath() + "Android/data/" + HostInfo.packageName + "/"
 
-    fun getHomePath(): String {
-        return ModuleConfig.getString(KEY_HOME_PATH, DEFAULT_QQ_PATH)
+    /** 左右两栏各自保存首页，互不影响。 */
+    fun getHomePath(panelKey: String, default: String = DEFAULT_QQ_PATH): String {
+        return ModuleConfig.getString("${KEY_HOME_PATH}_$panelKey", default)
     }
 
-    fun setHomePath(path: String) {
-        ModuleConfig.putString(KEY_HOME_PATH, path)
+    fun setHomePath(panelKey: String, path: String) {
+        ModuleConfig.putString("${KEY_HOME_PATH}_$panelKey", path)
     }
 
     fun getDefaultQQPath(): String = DEFAULT_QQ_PATH
@@ -49,7 +52,7 @@ object FileManagerUtils {
         val textExtensions = setOf(
             "txt", "log", "xml", "json", "md", "java", "kt", "py", "js",
             "html", "css", "php", "c", "cpp", "h", "hpp", "sh", "bat",
-            "ini", "conf", "cfg", "yml", "yaml", "toml", "properties"
+            "ini", "conf", "cfg", "yml", "yaml", "toml", "properties", "prop"
         )
         return extension in textExtensions
     }
@@ -402,5 +405,56 @@ object FileManagerUtils {
 
     fun isApkFile(extension: String): Boolean {
         return extension == "apk"
+    }
+
+    /** 在 [parent] 下返回不与现有文件重名的 File：同名时追加 (1)、(2)… */
+    fun uniqueFile(parent: File, name: String): File {
+        val first = File(parent, name)
+        if (!first.exists()) return first
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val extension = if (dot > 0) name.substring(dot) else ""
+        var index = 1
+        while (true) {
+            val candidate = File(parent, "$base($index)$extension")
+            if (!candidate.exists()) return candidate
+            index++
+        }
+    }
+
+    /** 把多个文件/文件夹打包成 zip，失败时清理半成品并返回 false。 */
+    fun zipFiles(files: Set<File>, zipFile: File): Boolean {
+        return try {
+            zipFile.parentFile?.let { parent ->
+                if (!parent.exists() && !parent.mkdirs()) return false
+            }
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile)), StandardCharsets.UTF_8).use { zos ->
+                files.forEach { addToZip(zos, it, "") }
+            }
+            true
+        } catch (e: Exception) {
+            LogUtils.e(e)
+            zipFile.delete()
+            false
+        }
+    }
+
+    private fun addToZip(zos: ZipOutputStream, file: File, parentPath: String) {
+        val entryName = parentPath + file.name
+        if (file.isDirectory) {
+            zos.putNextEntry(ZipEntry("$entryName/"))
+            zos.closeEntry()
+            file.listFiles()?.forEach { addToZip(zos, it, "$entryName/") }
+        } else {
+            zos.putNextEntry(ZipEntry(entryName))
+            FileInputStream(file).use { input ->
+                val buffer = ByteArray(8192)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    zos.write(buffer, 0, read)
+                }
+            }
+            zos.closeEntry()
+        }
     }
 }

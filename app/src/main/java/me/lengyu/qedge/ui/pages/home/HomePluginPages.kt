@@ -71,7 +71,9 @@ import me.lengyu.qedge.ui.components.atoms.ActionButton
 import me.lengyu.qedge.ui.components.atoms.LocalCardPressSource
 import me.lengyu.qedge.ui.components.atoms.QEdgeCard
 import me.lengyu.qedge.ui.components.atoms.QEdgeSwitch
+import me.lengyu.qedge.ui.components.dialogs.ConfirmDialog
 import me.lengyu.qedge.ui.components.molecules.AnimatedListItem
+import me.lengyu.qedge.ui.components.molecules.rememberListEntryAnimation
 import me.lengyu.qedge.ui.components.molecules.EmptyStateView
 import me.lengyu.qedge.ui.components.molecules.QEdgeTopBar
 import me.lengyu.qedge.R
@@ -343,8 +345,15 @@ internal fun LocalPluginPage(
             plugins.groupBy { it.id }.filterValues { it.size > 1 }.keys
         }
 
+        val listState = rememberLazyListState()
+        // 只给首屏那批卡片播入场动画；用户一开始滑动就关掉，
+        // 否则滑出回收的项重新入屏时会先在 alpha=0 状态下空白一下再淡入
+        val animateEntry = rememberListEntryAnimation(listState)
+        // 待删除的脚本，null 表示没有确认弹窗
+        var deleteTarget by remember { mutableStateOf<PluginData?>(null) }
+
         LazyColumn(
-            state = rememberLazyListState(),
+            state = listState,
             modifier = Modifier.fillMaxHeight(),
             contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, GlassBackdropHost.CONTENT_BOTTOM_DP.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -353,19 +362,33 @@ internal fun LocalPluginPage(
             // 声明同一个 id，那样 LazyColumn 会直接抛 "Key ... was already used"；
             // 目录名在同一父目录下天然唯一，路径也就唯一
             itemsIndexed(plugins, key = { _, plugin -> plugin.dirPath }) { index, plugin ->
-                AnimatedListItem(index) {
+                AnimatedListItem(index, animate = animateEntry) {
                     LocalPluginCard(
                         plugin = plugin,
                         isDuplicate = plugin.id in duplicateIds,
                         onRunToggle = { onRunToggle(plugin.id, it) },
                         onAutoLoadToggle = { onAutoLoadToggle(plugin.id, it) },
-                        onDelete = { onDelete(plugin.id) },
+                        onDelete = { deleteTarget = plugin },
                         onReload = { onReload(plugin.id) },
                         onUpload = { onUpload(plugin) }
                     )
                 }
             }
         }
+
+        ConfirmDialog(
+            show = deleteTarget != null,
+            title = "确认删除",
+            message = "确定要删除脚本「${deleteTarget?.name.orEmpty()}」吗？\n删除后不可恢复。",
+            confirmText = "删除",
+            cancelText = "取消",
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                deleteTarget?.let { onDelete(it.id) }
+                deleteTarget = null
+            },
+            destructive = true
+        )
     }
 }
 
@@ -380,6 +403,9 @@ internal fun OnlinePluginPage(
     onDownloadClick: (OnlinePluginItem) -> Unit,
 ) {
     val colors = QEdgeTheme.colors
+    val listState = rememberLazyListState()
+    // 同本地列表：只有首屏项播入场动画，滚动后新入屏的项直接显示
+    val animateEntry = rememberListEntryAnimation(listState)
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -436,13 +462,13 @@ internal fun OnlinePluginPage(
             EmptyStateView(message = "暂无在线脚本")
         } else {
             LazyColumn(
-                state = rememberLazyListState(),
+                state = listState,
                 modifier = Modifier.fillMaxHeight(),
                 contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, GlassBackdropHost.CONTENT_BOTTOM_DP.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 itemsIndexed(plugins, key = { _, plugin -> plugin.id }) { index, plugin ->
-                    AnimatedListItem(index) {
+                    AnimatedListItem(index, animate = animateEntry) {
                         OnlinePluginCard(plugin = plugin, onDownload = { onDownloadClick(plugin) })
                     }
                 }
@@ -597,6 +623,7 @@ internal fun LocalPluginCard(
                 plugin.type,
                 isDuplicate,
                 plugin.isRunning,
+                plugin.usageCount,
                 onRunToggle
             ) { isExpanded = !isExpanded }
 
@@ -608,6 +635,7 @@ internal fun LocalPluginCard(
                     plugin.author,
                     plugin.description,
                     plugin.isAutoLoad,
+                    plugin.usageCount,
                     onAutoLoadToggle
                 )
                 Spacer(modifier = Modifier.height(Dimens.PaddingMedium))
@@ -624,6 +652,7 @@ internal fun PluginCardHeader(
     type: String,
     isDuplicate: Boolean,
     isRunning: Boolean,
+    usageCount: Int,
     onRunToggle: (Boolean) -> Unit,
     onExpandToggle: () -> Unit
 ) {
@@ -655,7 +684,7 @@ internal fun PluginCardHeader(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                "V$version • ${if (isRunning) "运行中" else "未运行"}",
+                "V$version • ${if (isRunning) "运行中" else "未运行"} • 已加载${usageCount}次",
                 fontSize = 12.sp,
                 color = colors.textSecondary
             )
@@ -669,6 +698,7 @@ internal fun PluginCardDetails(
     author: String,
     description: String,
     isAutoLoad: Boolean,
+    usageCount: Int,
     onAutoLoadToggle: (Boolean) -> Unit
 ) {
     val colors = QEdgeTheme.colors
@@ -692,6 +722,12 @@ internal fun PluginCardDetails(
         )
         QEdgeSwitch(isAutoLoad, onAutoLoadToggle)
     }
+    Spacer(modifier = Modifier.height(Dimens.PaddingSmall))
+    Text(
+        "已加载${usageCount}次",
+        fontSize = 13.sp,
+        color = colors.accentGreen
+    )
 }
 
 @Composable

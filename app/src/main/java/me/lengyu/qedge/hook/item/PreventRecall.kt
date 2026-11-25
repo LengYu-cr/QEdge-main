@@ -37,7 +37,9 @@ class PreventRecall : BaseSwitchHookItem() {
     companion object {
         private const val TAG = "PreventRecall"
         private const val SP_KEY = "prevent_recall"
-        private const val RECALL_PROMPT_VIEW_ID = 0x298382
+        // View.setTag(int,Object) 要求 key 的最高字节 >= 2，原来的 0x298382 会抛
+        // IllegalArgumentException；用 0x02 段避免和真实资源 id 撞号
+        private const val RECALL_PROMPT_VIEW_ID = 0x02298382
         private const val AIO_MSG_ITEM_CLASS = "com.tencent.mobileqq.aio.msg.AIOMsgItem"
 
         /** 按 VB 的 Class 缓存 AIOMsgItem 字段（视图复用同一 Class，命中后 O(1)） */

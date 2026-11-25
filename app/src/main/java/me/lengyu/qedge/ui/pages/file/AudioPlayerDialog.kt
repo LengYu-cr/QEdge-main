@@ -45,6 +45,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import me.lengyu.qedge.R
 import me.lengyu.qedge.ui.components.atoms.QEdgeCard
+import me.lengyu.qedge.ui.components.dialogs.GlassDialog
+import me.lengyu.qedge.ui.components.dialogs.glassDialogSurface
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.qq.SilkPlayerProxy
@@ -196,7 +198,7 @@ fun AudioPlayerDialog(
         }
     }
 
-    Dialog(
+    GlassDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
@@ -204,6 +206,7 @@ fun AudioPlayerDialog(
             dismissOnClickOutside = true
         )
     ) {
+        // 全屏播放器保持实底：铺满屏幕的玻璃会让封面和列表的可读性下降
         Box(
             modifier = modifier
                 .fillMaxSize()

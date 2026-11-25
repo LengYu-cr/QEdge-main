@@ -22,9 +22,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -34,7 +36,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toDrawable
@@ -49,6 +50,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import me.lengyu.qedge.ui.components.dialogs.glassDialogSurface
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 
 @Suppress("DEPRECATION")
@@ -259,6 +261,12 @@ class QEdgeCenterDialog(
     private val content: @Composable (onDismiss: () -> Unit) -> Unit
 ) : XposedComposeDialog(context) {
 
+    override fun configureWindow() {
+        super.configureWindow()
+        // wrapper 自带一层淡遮罩，窗口遮罩再压低，确保页面背景能透出来
+        window?.setDimAmount(0.2f)
+    }
+
     @Composable
     override fun DialogContent() {
         QEdgeCenterDialogWrapper(
@@ -284,7 +292,7 @@ private fun QEdgeCenterDialogWrapper(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding()
-                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.5f))
+                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.18f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -312,18 +320,24 @@ private fun QEdgeCenterDialogWrapper(
 
 class QEdgeBottomDialog(
     context: Context,
+    private val wrapContent: Boolean = false,
     private val content: @Composable (onDismiss: () -> Unit) -> Unit
 ) : XposedComposeDialog(context) {
 
     override fun configureWindow() {
         super.configureWindow()
-        window?.setGravity(Gravity.BOTTOM)
+        window?.apply {
+            setGravity(Gravity.BOTTOM)
+            // 底部玻璃面板需要透出背后的页面内容
+            setDimAmount(0.2f)
+        }
     }
 
     @Composable
     override fun DialogContent() {
         QEdgeBottomDialogWrapper(
             visible = isVisible,
+            wrapContent = wrapContent,
             onDismiss = ::dismissWithAnimation,
             content = { content(::dismissWithAnimation) }
         )
@@ -333,17 +347,16 @@ class QEdgeBottomDialog(
 @Composable
 private fun QEdgeBottomDialogWrapper(
     visible: Boolean,
+    wrapContent: Boolean,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    val colors = QEdgeTheme.colors
-
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(200)),
         exit = fadeOut(tween(200))
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
@@ -353,6 +366,7 @@ private fun QEdgeBottomDialogWrapper(
                 ),
             contentAlignment = Alignment.BottomCenter
         ) {
+            val maxPanelHeight = maxHeight * 0.88f
             AnimatedVisibility(
                 visible = visible,
                 enter = slideInVertically(tween(300)) { it } + fadeIn(tween(200)),
@@ -361,9 +375,11 @@ private fun QEdgeBottomDialogWrapper(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .fillMaxHeight(0.6f)
-                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                        .background(colors.background)
+                        .then(
+                            if (wrapContent) Modifier.heightIn(max = maxPanelHeight)
+                            else Modifier.fillMaxHeight(0.6f)
+                        )
+                        .glassDialogSurface(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null

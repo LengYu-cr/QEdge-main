@@ -79,18 +79,21 @@ public class AvatarMenuFeature implements ColdRainFeature {
         }
 
         boolean success = false;
-        if (text.equals("上传头像")) {
-            success = ExtraTool.uploadAvatar(tempSrc);
-        } else if (text.equals("上传封面")) {
-            success = ExtraTool.uploadCover(tempSrc);
-        }
+        try {
+            if (text.equals("上传头像")) {
+                success = ExtraTool.uploadAvatar(tempSrc);
+            } else if (text.equals("上传封面")) {
+                success = ExtraTool.uploadCover(tempSrc);
+            }
 
-        if (success) {
-            core.reply(msgData, text.equals("上传头像") ? "头像上传成功" : "封面上传成功");
-        } else {
-            core.reply(msgData, text.equals("上传头像") ? "头像上传失败" : "封面上传失败");
+            if (success) {
+                core.reply(msgData, text.equals("上传头像") ? "头像上传成功" : "封面上传成功");
+            } else {
+                core.reply(msgData, text.equals("上传头像") ? "头像上传失败" : "封面上传失败");
+            }
+        } finally {
+            // 上传完立即清理临时图，避免 cache/images 越积越多
+            new File(tempSrc).delete();
         }
-
-        // new File(tempSrc).delete();
     }
 }

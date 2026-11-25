@@ -17,22 +17,30 @@ import me.lengyu.qedge.hook.base.BaseSwitchHookItem
 import me.lengyu.qedge.lifecycle.Parasitics
 import me.lengyu.qedge.ui.components.dialogs.RepeatMsgAction
 import me.lengyu.qedge.ui.components.dialogs.RepeatMsgActionDialog
+import me.lengyu.qedge.ui.components.dialogs.showVideoParseSheet
 import me.lengyu.qedge.ui.components.dialogs.RawTextDialog
 import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
+import me.lengyu.qedge.utils.reflect.ClassUtils
 import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.plugin.bean.MsgData
 import me.lengyu.qedge.common.ModuleScope
 import me.lengyu.qedge.utils.qq.ExtraTool
 import me.lengyu.qedge.utils.qq.MsgTool
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
+import me.lengyu.qedge.utils.qq.VideoParseTool
 import com.tencent.qqnt.kernel.nativeinterface.MsgElement
 import com.tencent.qqnt.kernel.nativeinterface.MsgRecord
+import com.tencent.qqnt.kernelpublic.nativeinterface.Contact
+import java.io.File
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.ArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 /**
  * @Author 冷雨
  * @Description 消息复读
@@ -44,7 +52,9 @@ class RepeatMsg : BaseSwitchHookItem() {
         private const val TAG = "RepeatMsg"
         private const val SP_KEY = "repeat_msg"
         private const val ICON_SP_KEY = "repeat_msg_icon"
-        private const val ICON_TAG_KEY = 0x293285
+        // setTag(int, Object) 的 key 必须是本应用资源 id，否则会抛
+        // "The key must be an application-specific resource id."
+        private val ICON_TAG_KEY = R.id.repeat_icon_tag
 
         /** 自定义图标路径/修改时间的校验间隔：高频回调里不每次都碰文件系统 */
         private const val ICON_CHECK_INTERVAL_MS = 1000L
@@ -117,6 +127,46 @@ class RepeatMsg : BaseSwitchHookItem() {
             return found
         }
 
+        /** 反射方法缓存：Lazy.getValue / AIOMsgItem.getMsgRecord 每个宿主类只解析一次 */
+        private val lazyValueMethodCache = java.util.concurrent.ConcurrentHashMap<Class<*>, Any>()
+        private val msgRecordMethodCache = java.util.concurrent.ConcurrentHashMap<Class<*>, Any>()
+
+        /** 缓存方法查找结果（含“没找到”），高频回调里只剩一次哈希查表 */
+        private fun resolveMethod(
+            clazz: Class<*>,
+            cache: java.util.concurrent.ConcurrentHashMap<Class<*>, Any>,
+            name: String
+        ): Method? {
+            var cached = cache[clazz]
+            if (cached == null) {
+                cached = ClassUtils.findMethodOrNull(clazz, name, null) ?: FIELD_NOT_FOUND
+                cache[clazz] = cached
+            }
+            return if (cached === FIELD_NOT_FOUND) null else cached as Method
+        }
+
+        /** 调用宿主无参方法：找不到或调用失败都返回 null */
+        private fun invokeNoArg(
+            target: Any,
+            cache: java.util.concurrent.ConcurrentHashMap<Class<*>, Any>,
+            name: String
+        ): Any? {
+            val method = resolveMethod(target.javaClass, cache, name) ?: return null
+            return try {
+                method.invoke(target)
+            } catch (e: Throwable) {
+                LogUtils.e(TAG, "invoke $name failed: ${e.message}")
+                null
+            }
+        }
+
+        /** 复读按钮上一次绑定的内容，用于跳过列表刷新带来的重复回调 */
+        private class RepeatTag(
+            val record: MsgRecord,
+            val icon: android.graphics.drawable.Drawable?,
+            val customIcon: Bitmap?
+        )
+
         fun isEnabled(): Boolean {
             return ModuleConfig.getBoolean(SP_KEY, false)
         }
@@ -180,38 +230,48 @@ class RepeatMsg : BaseSwitchHookItem() {
             val lazyField = getLazyField(param.thisObject.javaClass) ?: return
             val lazy = lazyField.get(param.thisObject) ?: return
 
-            val repeatView = ReflectUtils.callMethod(lazy, "getValue") as? ImageView ?: return
+            val repeatView = invokeNoArg(lazy, lazyValueMethodCache, "getValue") as? ImageView ?: return
 
-            if (repeatView.context.javaClass.name.contains("MultiForwardActivity")) return
+            // 会话上下文取一次，避免后面重复走 View.getContext
+            val viewContext = repeatView.context
+            if (viewContext.javaClass.name.contains("MultiForwardActivity")) return
 
             val aioMsgItem = param.args.getOrNull(1) ?: return
-            val msgRecord = ReflectUtils.callMethod(aioMsgItem, "getMsgRecord") as? MsgRecord ?: return
+            val msgRecord = invokeNoArg(aioMsgItem, msgRecordMethodCache, "getMsgRecord") as? MsgRecord ?: return
 
-            repeatView.apply {
-                visibility = View.VISIBLE
-                // 用户在首页选过图则用自定义图标，否则用默认图标；
-                // 图标没变就跳过重设，避免每次 UI 更新都触发资源解析/重绘
-                val customIcon = loadCustomIcon()
-                val applied = getTag(ICON_TAG_KEY)
-                if (applied == null || applied !== drawable) {
-                    if (customIcon != null) {
-                        setImageBitmap(customIcon)
-                    } else {
-                        setImageResource(R.drawable.repeat)
-                    }
-                    setTag(ICON_TAG_KEY, drawable)
-                }
-                setOnClickListener {
-                    // LogUtils.d(TAG, "repeatView clicked")
-                    if (isDoubleClick()) return@setOnClickListener
-                    performRepeat(msgRecord)
-                }
+            if (repeatView.visibility != View.VISIBLE) {
+                repeatView.visibility = View.VISIBLE
+            }
 
-                setOnLongClickListener {
-                    showActionDialog(msgRecord, repeatView.context)
-                    true
+            val customIcon = loadCustomIcon()
+            val applied = repeatView.getTag(ICON_TAG_KEY) as? RepeatTag
+            val iconChanged = applied == null ||
+                    applied.icon !== repeatView.drawable ||
+                    applied.customIcon !== customIcon
+
+            // 同一条消息、图标也没变：列表刷新/滚动会重复回调，这里直接跳过，
+            // 不再重建监听器与重新设置图标
+            if (applied != null && !iconChanged && applied.record === msgRecord) {
+                return
+            }
+
+            // 图标没变就不重设，避免每次 UI 更新都触发资源解析/重绘
+            if (iconChanged) {
+                if (customIcon != null) {
+                    repeatView.setImageBitmap(customIcon)
+                } else {
+                    repeatView.setImageResource(R.drawable.repeat)
                 }
             }
+            repeatView.setOnClickListener {
+                if (isDoubleClick()) return@setOnClickListener
+                performRepeat(msgRecord)
+            }
+            repeatView.setOnLongClickListener {
+                showActionDialog(msgRecord, viewContext)
+                true
+            }
+            repeatView.setTag(ICON_TAG_KEY, RepeatTag(msgRecord, repeatView.drawable, customIcon))
         } catch (e: Exception) {
             LogUtils.e(TAG, "onHandleIntent: ${e.message}")
         }
@@ -249,6 +309,28 @@ class RepeatMsg : BaseSwitchHookItem() {
                     RepeatMsgAction("复制链接", "共 ${msgData.picList.size} 张图片") {
                         copyToClipboard(hostActivity, msgData.picList.joinToString("\n"))
                         Toasts.showCustomToast("已复制图片链接到剪贴板")
+                    }
+                )
+            }
+
+            // 复制外显：图片元素自带的 summary 字段（QQ 里图片旁那行文字）。
+            // 普通照片通常为空，表情包/自定义过外显的图片才有内容
+            val picElements = msgRecord.elements?.filter { it.picElement != null } ?: emptyList()
+            if (picElements.isNotEmpty()) {
+                val picSummaries = picElements.mapNotNull { element ->
+                    element.picElement?.summary?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                actions.add(
+                    RepeatMsgAction(
+                        "复制外显",
+                        if (picSummaries.isEmpty()) "该图片没有外显" else "共 ${picSummaries.size} 条外显"
+                    ) {
+                        if (picSummaries.isEmpty()) {
+                            Toasts.showCustomToast("我超威，该图片没有外显，你点个屁啊")
+                        } else {
+                            copyToClipboard(hostActivity, picSummaries.joinToString("\n"))
+                            Toasts.showCustomToast("已复制图片外显")
+                        }
                     }
                 )
             }
@@ -335,6 +417,27 @@ class RepeatMsg : BaseSwitchHookItem() {
                         } catch (e: Throwable) {
                             LogUtils.e(TAG, "video copy error: ${e.message}")
                             Toasts.showCustomToast("获取视频地址失败: ${e.message}")
+                        }
+                    }
+                )
+
+                actions.add(
+                    RepeatMsgAction("提取音频", "提取视频音轨，作为语音发送") {
+                        if (msgData.contact == null) {
+                            Toasts.showCustomToast("当前会话不支持发送消息")
+                            return@RepeatMsgAction
+                        }
+                        Toasts.showCustomToast("正在提取音频...")
+                        ModuleScope.launchIOJava(TAG) {
+                            val audioPath = runCatching { extractVideoAudio(msgData) }.getOrNull()
+                            hostActivity.runOnUiThread {
+                                if (audioPath == null) {
+                                    Toasts.showCustomToast("提取音频失败")
+                                } else {
+                                    MsgTool.sendPtt(msgData.contact, audioPath)
+                                    Toasts.showCustomToast("已提取音频并发送语音")
+                                }
+                            }
                         }
                     }
                 )
@@ -484,6 +587,39 @@ class RepeatMsg : BaseSwitchHookItem() {
                 )
             }
 
+            // 视频解析：消息里带支持的分享链接时，解析后从底部滑出选择面板
+            if (VideoParseTool.containsSupportedLink(msgData.msg)) {
+                actions.add(
+                    RepeatMsgAction("视频解析", "解析分享链接，选择要发送的图片/视频/音频") {
+                        val contact = msgData.contact
+                        if (contact == null) {
+                            Toasts.showCustomToast("当前会话不支持发送消息")
+                            return@RepeatMsgAction
+                        }
+                        Toasts.showCustomToast("正在解析链接...")
+                        ModuleScope.launchIOJava(TAG) {
+                            val result = runCatching { VideoParseTool.parse(msgData.msg) }
+                                .getOrNull()
+                            hostActivity.runOnUiThread {
+                                if (result == null ||
+                                    (!result.hasMedia() && result.desc.isEmpty() && result.title.isEmpty())
+                                ) {
+                                    Toasts.showCustomToast("解析失败，暂不支持该链接")
+                                    return@runOnUiThread
+                                }
+                                showVideoParseSheet(
+                                    hostActivity,
+                                    result,
+                                    { url -> sendParsedMedia(hostActivity, contact, url, "pic") },
+                                    { url -> sendParsedMedia(hostActivity, contact, url, "video") },
+                                    { url -> sendParsedMedia(hostActivity, contact, url, "ptt") }
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+
             // 复制文本：始终提供
             actions.add(
                 RepeatMsgAction("复制文本") {
@@ -545,8 +681,163 @@ class RepeatMsg : BaseSwitchHookItem() {
 
 
 
-    private fun performRepeat(msgRecord: MsgRecord) {
+    /**
+     * 解析面板里点击发送：网络下载 + 发送全部放到 IO 线程，
+     * 并按真实发送结果提示（避免下载失败时也弹「已发送」）。
+     */
+    private fun sendParsedMedia(activity: Activity, contact: Contact, url: String, type: String) {
+        val label = when (type) {
+            "pic" -> "图片"
+            "video" -> "视频"
+            else -> "音频"
+        }
+        Toasts.showCustomToast("正在发送$label...")
+        ModuleScope.launchIOJava(TAG) {
+            val ok = runCatching { MsgTool.sendMsgByType(contact, url, type) }.getOrDefault(false)
+            activity.runOnUiThread {
+                Toasts.showCustomToast(if (ok) "${label}已发送" else "${label}发送失败")
+            }
+        }
+    }
 
+    /**
+     * 视频消息的「提取音频」：先尝试拿在线播放地址（拿到就下载），
+     * 拿不到就退回本地路径（元素 filePath 或按 md5 拼出的 shortvideo 路径），
+     * 再用 ffmpeg 抽取音轨，返回生成的音频文件路径。
+     */
+    private fun extractVideoAudio(msgData: MsgData): String? {
+        val videoPath = resolveVideoFile(msgData) ?: run {
+            LogUtils.e(TAG, "extractVideoAudio: video file not found")
+            return null
+        }
+        val outputDir = File(QQCurrentEnv.getCurrentDir() + "cache/audio/")
+        if (!outputDir.exists() && !outputDir.mkdirs()) {
+            LogUtils.e(TAG, "extractVideoAudio: mkdirs failed")
+            return null
+        }
+        // 清掉 1 天前的提取结果，避免 cache/audio 越积越多
+        val expire = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+        outputDir.listFiles()?.forEach { if (it.isFile && it.lastModified() < expire) it.delete() }
+        val output = File(outputDir, "video_audio_" + System.currentTimeMillis() + ".m4a")
+        val context = HostInfo.getHostContext() ?: return null
+        ExtraTool.extractAudio(context, videoPath, output.absolutePath)
+        // ffmpeg 异步执行且没有完成回调，只能等输出文件写完
+        if (!waitFileStable(output, 30_000L)) {
+            LogUtils.e(TAG, "extractVideoAudio: ffmpeg timeout, " + output.absolutePath)
+            return null
+        }
+        return output.absolutePath
+    }
+
+    /** 优先拿在线地址并下载；拿不到链接就直接用本地路径。 */
+    private fun resolveVideoFile(msgData: MsgData): String? {
+        val elements = msgData.data.elements
+        val videoMsgElement = elements?.firstOrNull { it.videoElement != null }
+        val filterMsgElement = elements?.firstOrNull { it.filterMsgElement != null }
+        val elementId = videoMsgElement?.elementId ?: filterMsgElement?.elementId
+        val contact = msgData.contact
+
+        if (contact != null && elementId != null) {
+            val url = requestVideoPlayUrl(contact, msgData.msgId, elementId)
+            if (!url.isNullOrEmpty()) {
+                val downloaded = MsgTool.handleVideoPath(url)
+                if (!downloaded.isNullOrEmpty() && File(downloaded).exists()) {
+                    return downloaded
+                }
+            }
+        }
+        return resolveLocalVideoFile(msgData)
+    }
+
+    /** 本地 video 文件：元素 filePath 优先，其次按 md5 拼接出的 shortvideo 路径。 */
+    private fun resolveLocalVideoFile(msgData: MsgData): String? {
+        val elements = msgData.data.elements
+        val videoElement = elements?.firstOrNull { it.videoElement != null }?.videoElement
+        val filterElement = elements?.firstOrNull { it.filterMsgElement != null }?.filterMsgElement
+        val candidates = ArrayList<String?>()
+        candidates.add(videoElement?.filePath)
+        candidates.add(filterElement?.filePath)
+        val md5 = videoElement?.originVideoMd5?.takeIf { it.isNotEmpty() }
+            ?: videoElement?.videoMd5?.takeIf { it.isNotEmpty() }
+            ?: filterElement?.videoMd5?.takeIf { it.isNotEmpty() }
+        if (!md5.isNullOrEmpty()) {
+            candidates.add(msgData.getVideoPath(md5))
+        }
+        candidates.addAll(msgData.videoList)
+        return candidates.firstOrNull { !it.isNullOrEmpty() && File(it).exists() }
+    }
+
+    /**
+     * 同步等待视频在线播放地址，失败/超时返回 null。
+     * 回调代理必须由宿主 ClassLoader 定义，模块自己的实现类宿主 JNI 认不出，
+     * 异步回调阶段会在 native 层直接崩溃。
+     */
+    private fun requestVideoPlayUrl(contact: Any, msgId: Long, elementId: Long): String? {
+        return try {
+            val richMediaService = QQCurrentEnv.getRichMediaService() ?: return null
+            val hostCL = richMediaService.javaClass.classLoader
+            val codecClass = XposedHelpers.findClass(
+                "com.tencent.qqnt.kernel.nativeinterface.VideoCodecFormatType", hostCL
+            )
+            val rmParamsClass = XposedHelpers.findClass(
+                "com.tencent.qqnt.kernel.nativeinterface.RMReqExParams", hostCL
+            )
+            val callbackClass = XposedHelpers.findClass(
+                "com.tencent.qqnt.kernel.nativeinterface.IVideoPlayUrlCallback", hostCL
+            )
+            val codecH264 = codecClass.enumConstants?.firstOrNull {
+                (it as? Enum<*>)?.name == "KCODECFORMATH264"
+            } ?: codecClass.enumConstants?.get(0)
+            val rMReqExParams = XposedHelpers.newInstance(
+                rmParamsClass, arrayOf<Class<*>>(Integer.TYPE, Integer.TYPE), 1, 0
+            )
+
+            val latch = CountDownLatch(1)
+            var url: String? = null
+            val callback = Proxy.newProxyInstance(hostCL, arrayOf(callbackClass)) { _, m, args ->
+                if (m.name == "onResult") {
+                    val code = (args?.getOrNull(0) as? Int) ?: -1
+                    if (code == 0) url = extractVideoUrl(args?.getOrNull(2))
+                    latch.countDown()
+                }
+                null
+            }
+            val method = XposedHelpers.findMethodExact(
+                richMediaService.javaClass, "getVideoPlayUrlV2",
+                contact.javaClass, java.lang.Long.TYPE, java.lang.Long.TYPE,
+                codecClass, rmParamsClass, callbackClass
+            )
+            method.invoke(
+                richMediaService, contact, msgId, elementId,
+                codecH264, rMReqExParams, callback
+            )
+            latch.await(8, TimeUnit.SECONDS)
+            url
+        } catch (e: Throwable) {
+            LogUtils.e(TAG, "requestVideoPlayUrl error: " + e.message)
+            null
+        }
+    }
+
+    /** 轮询输出文件大小，连续 3 次（约 1.5s）不变即视为 ffmpeg 写完。 */
+    private fun waitFileStable(file: File, timeoutMs: Long): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var lastSize = -1L
+        var stable = 0
+        while (SystemClock.uptimeMillis() < deadline) {
+            Thread.sleep(500)
+            val size = if (file.exists()) file.length() else 0L
+            if (size > 0 && size == lastSize) {
+                if (++stable >= 3) return true
+            } else {
+                stable = 0
+            }
+            lastSize = size
+        }
+        return file.exists() && file.length() > 0
+    }
+
+    private fun performRepeat(msgRecord: MsgRecord) {
         val msgType = msgRecord.msgType
         val subMsgType = msgRecord.subMsgType
 
@@ -554,9 +845,11 @@ class RepeatMsg : BaseSwitchHookItem() {
         val refreshedElements = refreshMsgElements(msgType, elements)
 
         if (refreshedElements != null) {
+
             if (isNeedForward(msgType, subMsgType)) {
-                forwardSend(msgRecord, refreshedElements)
-            }else{
+                // LogUtils.d(TAG, "performRepeat forward: $msgRecord")
+                forwardSend(msgRecord)
+            } else {
                 directSend(msgRecord, refreshedElements)
             }
         }
@@ -593,10 +886,10 @@ class RepeatMsg : BaseSwitchHookItem() {
         MsgTool.sendMsgInternal(contact, elements)
     }
 
-    private fun forwardSend(msgRecord: MsgRecord, elements: ArrayList<MsgElement>) {
+    private fun forwardSend(msgRecord: MsgRecord) {
         val peerUid = msgRecord.peerUid ?: return
         val contact = MsgTool.makeContact(peerUid, msgRecord.chatType)
-        MsgTool.forwardMsg(contact, elements)
+        MsgTool.forwardMsg(contact, msgRecord.msgId)
     }
 
     /**

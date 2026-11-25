@@ -20,6 +20,7 @@ import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.utils.qq.ExtraTool
 import me.lengyu.qedge.utils.qq.FriendTool
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
+import me.lengyu.qedge.utils.qq.QQServiceHelper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -94,6 +95,44 @@ object MediaPanelLoader {
                         result.success <= 0 -> "上传失败，共 ${result.failed} $unit"
                         result.failed > 0 -> "上传完成：成功 ${result.success} $unit，失败 ${result.failed} $unit"
                         else -> "上传完成：成功 ${result.success} $unit"
+                    }
+                )
+            }
+        }
+
+        /**
+         * 上传 QQ 收藏表情：先用本地文件，本地缺失的回退到网络链接下载到缓存，
+         * 再交给 [MediaApi.uploadImages] 走图床 + 入库。
+         */
+        fun uploadFavEmos(collection: String, emos: List<FavEmo>, tags: List<String>, uin: String) {
+            if (collection.isEmpty() || emos.isEmpty()) return
+            scope.launch {
+                val paths = mutableListOf<String>()
+                for (emo in emos) {
+                    val local = when {
+                        emo.emoPath.isNotEmpty() && File(emo.emoPath).exists() -> emo.emoPath
+                        emo.url.isNotEmpty() -> MediaImageCache.load(emo.url)
+                        else -> null
+                    }
+                    if (!local.isNullOrEmpty()) paths.add(local)
+                }
+                if (paths.isEmpty()) {
+                    Toasts.toast("上传失败：表情本地文件不存在且无法下载")
+                    return@launch
+                }
+                val result = try {
+                    MediaApi.uploadImages(collection, paths, tags, "img", uin)
+                } catch (e: Throwable) {
+                    LogUtils.e("MediaUploader", "upload fav emo failed: " + e.message)
+                    UploadResult(0, paths.size)
+                }
+                // 没能拿到本地文件的那些也算失败
+                val failed = result.failed + (emos.size - paths.size)
+                Toasts.toast(
+                    when {
+                        result.success <= 0 -> "上传失败，共 $failed 张"
+                        failed > 0 -> "上传完成：成功 ${result.success} 张，失败 $failed 张"
+                        else -> "上传完成：成功 ${result.success} 张"
                     }
                 )
             }
@@ -359,15 +398,83 @@ object MediaPanelLoader {
         }
     }
 
+    /** QQ「我的表情」里的一条收藏表情 */
+    data class FavEmo(val emoPath: String, val md5: String, val url: String) {
+        /** 预览地址：优先本地文件，本地不存在时回退网络链接 */
+        val preview: String
+            get() = if (emoPath.isNotEmpty() && File(emoPath).exists()) emoPath else url
+    }
+
+    /**
+     * QQ 收藏表情数据源：IFavroamingDBManagerService.getEmoticonDataList()。
+     * 相关类只存在于宿主，全部走反射。
+     */
+    object FavEmoRepo {
+        fun list(): List<FavEmo> {
+            return try {
+                val app = QQCurrentEnv.getQQAppInterface() ?: return emptyList()
+                val runtime = QQServiceHelper.getRuntime() ?: return emptyList()
+                val cl = app.javaClass.classLoader ?: return emptyList()
+                val dbApiClass = cl.loadClass("com.tencent.mobileqq.emosm.api.IFavroamingDBManagerService")
+                val dbService = mqq.app.AppRuntime::class.java
+                    .getMethod("getRuntimeService", Class::class.java, String::class.java)
+                    .invoke(runtime, dbApiClass, "")
+                    ?: return emptyList()
+                val dataList = dbApiClass.getMethod("getEmoticonDataList").invoke(dbService) as? List<*>
+                    ?: return emptyList()
+                dataList.mapNotNull { data ->
+                    if (data == null) return@mapNotNull null
+                    FavEmo(
+                        emoPath = field(data, "emoPath"),
+                        md5 = field(data, "md5"),
+                        url = field(data, "url")
+                    )
+                }.reversed() // DB 里是旧→新，QQ 面板按新→旧展示
+            } catch (e: Throwable) {
+                LogUtils.e("FavEmoRepo", "list failed: " + e.message)
+                emptyList()
+            }
+        }
+
+        private fun field(target: Any, name: String): String {
+            return try {
+                target.javaClass.getField(name).get(target)?.toString().orEmpty()
+            } catch (e: Throwable) {
+                ""
+            }
+        }
+    }
+
     /**
      * 网络图片缓存：下载到本地缓存目录并返回路径，供缩略图/详情复用。
      */
     object MediaImageCache {
 
+        /** 缓存保留 7 天，过期文件在下次访问时清掉，避免无限增长 */
+        private const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+
+        @Volatile
+        private var lastCleanup = 0L
+
         fun dir(): String {
             val d = QQCurrentEnv.getCurrentDir() + "media/cache/"
             File(d).let { if (!it.exists()) it.mkdirs() }
+            cleanupIfNeeded(File(d))
             return d
+        }
+
+        /** 每个进程只扫描一次 */
+        private fun cleanupIfNeeded(dir: File) {
+            if (lastCleanup != 0L) return
+            lastCleanup = System.currentTimeMillis()
+            try {
+                val expireBefore = lastCleanup - MAX_AGE_MS
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.lastModified() < expireBefore) f.delete()
+                }
+            } catch (e: Throwable) {
+                LogUtils.e("MediaImageCache", "cleanup failed: " + e.message)
+            }
         }
 
         fun galleryDir(): String {

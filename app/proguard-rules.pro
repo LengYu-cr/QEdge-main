@@ -34,9 +34,10 @@
 # 第三方库配置
 # =====================
 
-# BeanShell - 保持不变
--dontwarn bsh.**
--keep class bsh.** { *; }
+# rbsh 解释器引擎：JNI 导出符号按「包名+类名+方法名」硬编码
+# （Java_me_lengyu_rbsh_engine_NativeBsh_*），JavaBridge 也由 Rust 侧按类名反射调用，
+# 类名/方法名/成员都不能被裁剪或改写
+-keep class me.lengyu.rbsh.engine.** { *; }
 
 # Rhino JS 引擎 - 内部大量反射(方法/字段名不能变)，需全量保留
 -dontwarn org.mozilla.javascript.**

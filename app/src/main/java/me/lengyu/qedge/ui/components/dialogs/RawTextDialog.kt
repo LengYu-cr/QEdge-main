@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.lengyu.qedge.ui.core.compatibility.XposedComposeDialog
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
+import me.lengyu.qedge.utils.Toasts
 
 /**
  * 原始文本查看弹窗：完整展示原始内容，不做任何格式化或省略。
@@ -64,8 +65,8 @@ class RawTextDialog(
             setGravity(Gravity.CENTER)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-            // 不使用暗色遮罩背景（状态栏透明由基类统一处理）
-            setDimAmount(0f)
+            // 遮罩降到 0.26，保留页面自定义背景可透视（状态栏透明由基类统一处理）
+            setDimAmount(0.26f)
         }
     }
 
@@ -76,7 +77,10 @@ class RawTextDialog(
                 visible = isVisible,
                 title = title,
                 content = content,
-                onCopyAll = { copyToClipboard(context, content) },
+                onCopyAll = {
+                    copyToClipboard(context, content)
+                    Toasts.showCustomToast("已复制到剪贴板")
+                },
                 onDismiss = ::dismissWithAnimation
             )
         }
@@ -123,8 +127,7 @@ private fun RawTextContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth(0.9f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(colors.cardBackground)
+                        .glassDialogSurface(RoundedCornerShape(24.dp))
                         .padding(vertical = 22.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },

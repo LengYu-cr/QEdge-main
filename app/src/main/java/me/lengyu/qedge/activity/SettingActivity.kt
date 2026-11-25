@@ -64,6 +64,9 @@ class SettingActivity : ComponentActivity() {
     private var isDarkTheme = false
     private var mainHookClass: Class<*>? = null
     private var pluginList: MutableList<PluginData>? = null
+    // 进入设置页时固化的插件顺序：本次会话内即使加载次数增加也不重排，
+    // 避免列表项在用户眼前跳动；下次进入页面（Activity 重建）才重新按次数排序
+    private var frozenPluginOrder: List<String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,6 +97,15 @@ class SettingActivity : ComponentActivity() {
         } catch (e: ClassNotFoundException) {
             LogUtils.e(e)
         }
+
+        // 冷雨配置初始化要读配置文件、恢复提醒、注册功能，全是磁盘 IO；
+        // 提前在后台预热，避免第一次切到冷雨Java页面时卡住滑动动画
+        Thread {
+            try {
+                ColdRainConfig.init(applicationContext)
+            } catch (_: Throwable) {
+            }
+        }.start()
         
         // 这里不再启动心跳：心跳由宿主进程固定调度，重复启动会立刻补发一次
         // 同步请求，进入设置页时会卡一下
@@ -196,6 +208,21 @@ class SettingActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * 供 UI 使用的插件列表：首次获取时按使用次数排序一次并记住顺序，
+     * 之后的刷新沿用该顺序，只有新出现的插件追加到末尾。
+     */
+    private fun getPluginListForUi(): List<PluginData> {
+        val fetched = getPluginList()
+        val order = frozenPluginOrder
+        if (order == null) {
+            frozenPluginOrder = fetched.map { it.id }
+            return fetched
+        }
+        val rank = order.withIndex().associate { it.value to it.index }
+        return fetched.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
+    }
+
     private fun setPluginRunning(id: String, running: Boolean) {
         callMainHookMethod("setPluginRunning", id, running)
     }
@@ -240,7 +267,7 @@ class SettingActivity : ComponentActivity() {
                         filePath?.let {
                             android.widget.Toast.makeText(this, "下载成功", android.widget.Toast.LENGTH_SHORT).show()
                             pluginList?.clear()
-                            pluginList?.addAll(getPluginList())
+                            pluginList?.addAll(getPluginListForUi())
                         }
                     }
                 }
@@ -387,10 +414,12 @@ class SettingActivity : ComponentActivity() {
             // 只在首次组合时取一次插件列表：写在组合体里会被每次重组重复 addAll，
             // 列表越滚越大，同名 pluginId 重复出现会直接让 LazyColumn 抛
             // "Key ... was already used" 崩溃
-            val list = remember { getPluginList().toMutableStateList() }
+            val list = remember { getPluginListForUi().toMutableStateList() }
             this@SettingActivity.pluginList = list
 
             val initialPage = intent.getStringExtra("page") ?: getSavedPage()
+            // 首页当前标签：外部入口（如聊天页长按脚本菜单）可指定，进入文件管理器再返回时也靠它恢复
+            var homeTab by remember { mutableStateOf(intent.getIntExtra("home_tab", 0)) }
             var currentPage by remember { mutableStateOf(initialPage) }
 
             // 液态玻璃导航条只属于模块首页，其它页面隐藏
@@ -400,7 +429,7 @@ class SettingActivity : ComponentActivity() {
 
             fun refreshPlugins() {
                 list.clear()
-                list.addAll(getPluginList())
+                list.addAll(getPluginListForUi())
             }
 
             QEdgeTheme(darkTheme = isDarkTheme) {
@@ -461,8 +490,11 @@ class SettingActivity : ComponentActivity() {
                             },
                             onBackClick = { finish() },
                             onRunToggle = { id: String, running: Boolean ->
-                                setPluginRunning(id, running)
-                                refreshPlugins()
+                                // 启动要完整求值脚本（解码/编译），放后台执行，避免卡住设置页 UI
+                                Thread {
+                                    setPluginRunning(id, running)
+                                    runOnUiThread { refreshPlugins() }
+                                }.start()
                             },
                             onAutoLoadToggle = { id: String, autoLoad: Boolean ->
                                 setPluginAutoLoad(id, autoLoad)
@@ -473,8 +505,11 @@ class SettingActivity : ComponentActivity() {
                                 refreshPlugins()
                             },
                             onReload = { id: String ->
-                                reloadPlugin(id)
-                                refreshPlugins()
+                                // 重载 = 停止 + 重新求值脚本，同样放后台
+                                Thread {
+                                    reloadPlugin(id)
+                                    runOnUiThread { refreshPlugins() }
+                                }.start()
                             },
                             onCreateClick = {
                                 // 打开新建弹窗由 HomeScreen 内部处理，这里无需操作
@@ -498,10 +533,12 @@ class SettingActivity : ComponentActivity() {
                                 currentPage = "file_manager"
                             },
                             onColdRainClick = {
-                                ColdRainConfig.init(this@SettingActivity)
+                                // 初始化已在 onCreate 后台预热，这里不再同步初始化（否则会卡住切页动画首帧）
                                 saveCurrentPage("cold_rain")
                                 currentPage = "cold_rain"
-                            }
+                            },
+                            initialTab = homeTab,
+                            onTabChange = { homeTab = it }
                         )
                     }
                 }

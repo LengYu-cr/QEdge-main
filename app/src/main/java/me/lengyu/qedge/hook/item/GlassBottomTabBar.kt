@@ -32,71 +32,45 @@ import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.WeakHashMap
 
 /**
  * @Author 冷雨
- * @Description 用液态玻璃底栏替换 QQ 主界面底部导航栏。
- *
- * 实现要点：
- * 1. 在 TabFrameLayout 的「底栏重建」方法（唯一的 void + int 签名）之后取到 QQTabLayout；
- * 2. 原生 QQTabLayout 与同父的 QQBlurViewWrapper 一并压成 GONE，并用全局布局监听持续压制，
- *    避免 QQ 在滑动时重新显示导致「残留一个框」；
- * 3. 把 com.liquidglass.java.miba 的 LiquidBottomTabs 直接 addView 到 QQTabLayout 的父容器
- *    （DragFrameLayout），由库自己负责玻璃托盘/指示球/背景采样；
- * 4. tab 的图标与文字全部从原生 tab item 中提取（图标优先取 TabDragAnimationView 的
- *    Drawable 字段，三级回退），不自行绘制图标；
- * 5. 点击走原生 tab item 的 performClick()，选中态由 FrameFragment.onTabChanged(String)
- *    驱动同步，避免直接 setCurrentTab 造成的页面错位。
+ * @Description 用液态玻璃底栏替换 QQ 主界面底部导航栏，并修复底部遮罩与截断问题。
  */
 @HookItemAnnotation(
     value = "液态玻璃底栏",
     category = "item",
     tag = "液态玻璃底栏",
     desc = "用液态玻璃底栏替换 QQ 原生底部导航栏，图标取自 QQ 原生底栏",
-    // 首页只在宿主主进程渲染
     process = "Main"
 )
 object GlassBottomTabBar : BaseSwitchHookItem() {
 
     private const val TAG = "GlassBottomTabBar"
-
     private const val KEY_ENABLE = "glass_bottom_tab_bar"
 
-    /** 底栏布局根，类名未混淆 */
     private const val TAB_FRAME_LAYOUT = "com.tencent.mobileqq.tab.TabFrameLayout"
-
-    /** 底栏本体，类名未混淆 */
     private const val QQ_TAB_LAYOUT = "com.tencent.mobileqq.widget.QQTabLayout"
-
-    /** 底栏毛玻璃底板，类名未混淆 */
     private const val QQ_BLUR_VIEW_WRAPPER = "com.tencent.qui.quiblurview.QQBlurViewWrapper"
-
-    /** 底栏单个 tab 的图标绘制 View（图标 Drawable 存在它的私有字段里） */
     private const val TAB_DRAG_ANIMATION_VIEW = "com.tencent.mobileqq.widget.TabDragAnimationView"
-
-    /** 主页 Fragment，onTabChanged(String) 是频道切换回调 */
     private const val FRAME_FRAGMENT = "com.tencent.mobileqq.app.FrameFragment"
-
-    /** QQ 所有 Activity 的基类，生命周期方法在这里 */
     private const val BASE_ACTIVITY = "com.tencent.mobileqq.app.BaseActivity"
-
-    /** 主页右侧滑出的抽屉容器（抽屉面板在屏幕左侧） */
     private const val DRAWER_FRAME = "com.tencent.mobileqq.activity.recent.DrawerFrame"
-
-    /** 抽屉面板本体，关闭时 GONE，展开时置为 VISIBLE 并从左侧滑入 */
     private const val SETTING_ME_PANEL = "QQSettingMe"
+    private const val DISCOVERY_FRAGMENT = "com.tencent.mobileqq.guild.discoveryv2.fragment.DiscoveryMultiTabFragment"
 
-    /** 玻璃底栏的 view tag，用于重建时复用 */
+    /** 宿主列表控件类名；模块不引 androidx，只能按类名识别 */
+    private const val RECYCLER_VIEW = "androidx.recyclerview.widget.RecyclerView"
+
     private const val VIEW_TAG = "QEdge_GlassBottomTabBar"
 
-    /** 底栏尺寸配置项：模块首页「液态玻璃底栏」卡片里可调，默认值即原来的比例 */
     const val KEY_HEIGHT_DP = "glass_bar_height_dp"
     const val KEY_SIDE_MARGIN_DP = "glass_bar_side_margin_dp"
     const val DEFAULT_HEIGHT_DP = 58
     const val DEFAULT_SIDE_MARGIN_DP = 36
 
-    /** 托盘高度与内部行高度之间固定的 8dp 内边距，调节高度时按比例保留 */
     private const val INNER_GAP_DP = 8f
     private const val MIN_HEIGHT_DP = 36
     private const val MAX_HEIGHT_DP = 88
@@ -104,63 +78,46 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
     private const val BOTTOM_GAP_DP = 8f
     private const val ICON_SIZE_DP = 22f
     private const val TEXT_SIZE_SP = 10f
-
-    /** 整屏重录的节流间隔：背景已经模糊，30fps 肉眼几乎无差，重录次数砍半以上 */
     private const val CAPTURE_INTERVAL_MS = 32L
 
-    /** 仅保留薄薄一层雾面：原来的 40% 白雾叠在 QQ 的浅灰列表上会整块发灰 */
-    private const val CONTAINER_LIGHT = 0x0FFAFAFA.toInt()
-    private const val CONTAINER_DARK = 0x24121212.toInt()
+    // 修改了容器底色，改用低透明度，让玻璃效果更明显（解决太实心的问题）
+    private const val CONTAINER_LIGHT = 0x33FFFFFF.toInt()
+    private const val CONTAINER_DARK = 0x33000000.toInt()
     private const val ACCENT_LIGHT = 0xFF007AFF.toInt()
     private const val ACCENT_DARK = 0xFF0091FF.toInt()
     private const val CONTENT_LIGHT = 0xFF1D1D1F.toInt()
     private const val CONTENT_DARK = 0xFFF5F5F7.toInt()
 
-    /** 当前挂载的玻璃底栏 */
     private var barTabs: LiquidBottomTabs? = null
-
-    /** 玻璃底栏所在的原生父容器，用于判断是否需要重新挂载 */
     private var barHost = WeakReference<ViewGroup>(null)
-
-    /** 原生 tab item，索引与玻璃底栏的 tab 一一对应 */
     private var nativeItems: List<View> = emptyList()
-
-    /** 已被压成 GONE 的原生视图，避免重复注册全局布局监听 */
     private val guardedViews = WeakHashMap<View, Boolean>()
 
-    /** QQ 是否通过 FrameFragment.setTabBarHide 主动隐藏了底栏（进入其他页面时） */
     @Volatile
     private var tabBarHide = false
 
-    /** 已注册可见性监听的宿主，避免重复注册 */
     private var visibilityWatcherHost = WeakReference<ViewGroup>(null)
-
-    /** 已挂上全局布局监听的 ViewTreeObserver，换树时迁移 */
     private var watchedObserver = WeakReference<ViewTreeObserver>(null)
 
     private val attachListener = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) {
-            // 关掉库的逐帧重录，改为内容真正走一次 traversal 才采样、且最多 30fps
             LiquidGlassApi.setAutoBackdropCaptureInterval(v, CAPTURE_INTERVAL_MS)
-            // 入 Portal 后 onAttachedToWindow 会把所有 tab 重置成统一色，这里补回选中态配色
             (v as? LiquidBottomTabs)?.let { applyTabColors(it) }
         }
-
         override fun onViewDetachedFromWindow(v: View) = Unit
     }
 
-    /** 玻璃底栏替换的是 QQ 专属底栏，TIM 没有 */
     override fun onInit(): Boolean = HostInfo.isQQ
 
     private fun isEnabled() = ModuleConfig.getBoolean(KEY_ENABLE, false)
 
     override fun onHook() {
-        // 开关只在启动装钩子时读一次：关闭时完全不介入，原生底栏保持原样
         if (!isEnabled()) return
         try {
             hookTabRebuild()
             hookTabChanged()
             hookTabBarVisibility()
+            hookDiscoveryTabStrip()
             hookActivityResume()
             scheduleScan()
         } catch (e: Throwable) {
@@ -168,47 +125,30 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         }
     }
 
-    // ───────────────────────── 钩子安装 ─────────────────────────
-
-    /**
-     * 两个入口合起来保证一定能挂上：
-     * 1. TabFrameLayout.onFinishInflate 之后补一帧再挂，覆盖「底栏重新构建方法不触发」的情况；
-     * 2. TabFrameLayout 中「返回 void + 单个 int 参数」的重建方法，切 tab / 重建时再同步一次。
-     */
     private fun hookTabRebuild() {
-        val clazz = findHostClass(TAB_FRAME_LAYOUT)
-        if (clazz == null) {
-            LogUtils.e(TAG, "$TAB_FRAME_LAYOUT not found")
-            return
-        }
-
+        val clazz = findHostClass(TAB_FRAME_LAYOUT) ?: return
         val inflateMethod = clazz.declaredMethods.firstOrNull {
             it.name == "onFinishInflate" && it.parameterTypes.isEmpty()
         }
         if (inflateMethod != null) {
             HookUtils.hookAfter(inflateMethod) { param ->
                 val root = param.thisObject as? ViewGroup ?: return@hookAfter
-                // 子 tab 由 QQ 在 inflate 之后才 add，延后两帧等它们就位
                 root.post { root.post { safeInstall(root) } }
             }
         }
 
         val intType = Int::class.javaPrimitiveType ?: return
         val candidates = clazz.declaredMethods.filter { method ->
-            method.returnType == Void.TYPE &&
-                method.parameterTypes.size == 1 &&
-                method.parameterTypes[0] == intType
+            method.returnType == Void.TYPE && method.parameterTypes.size == 1 && method.parameterTypes[0] == intType
         }
         val method = candidates.singleOrNull()
             ?: candidates.firstOrNull { it.name.contains("tab", ignoreCase = true) }
             ?: candidates.firstOrNull()
-        if (method == null) {
-            LogUtils.e(TAG, "TabFrameLayout 底栏重建方法未找到")
-            return
-        }
-        HookUtils.hookAfter(method) { param ->
-            val root = param.thisObject as? ViewGroup ?: return@hookAfter
-            safeInstall(root)
+        if (method != null) {
+            HookUtils.hookAfter(method) { param ->
+                val root = param.thisObject as? ViewGroup ?: return@hookAfter
+                safeInstall(root)
+            }
         }
     }
 
@@ -220,86 +160,88 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         }
     }
 
-    /** 频道切换回调，用来把原生选中态同步到玻璃底栏 */
     private fun hookTabChanged() {
-        val clazz = findHostClass(FRAME_FRAGMENT)
-        if (clazz == null) {
-            LogUtils.e(TAG, "$FRAME_FRAGMENT not found")
-            return
-        }
+        val clazz = findHostClass(FRAME_FRAGMENT) ?: return
         val stringType = String::class.java
         val method: Method? = clazz.declaredMethods.firstOrNull { candidate ->
-            candidate.name == "onTabChanged" &&
-                candidate.returnType == Void.TYPE &&
-                candidate.parameterTypes.size == 1 &&
-                candidate.parameterTypes[0] == stringType
+            candidate.name == "onTabChanged" && candidate.returnType == Void.TYPE && candidate.parameterTypes.size == 1 && candidate.parameterTypes[0] == stringType
         } ?: clazz.declaredMethods.firstOrNull { candidate ->
-            candidate.returnType == Void.TYPE &&
-                candidate.parameterTypes.size == 1 &&
-                candidate.parameterTypes[0] == stringType &&
-                candidate.name.contains("Tab", ignoreCase = true)
+            candidate.returnType == Void.TYPE && candidate.parameterTypes.size == 1 && candidate.parameterTypes[0] == stringType && candidate.name.contains("Tab", ignoreCase = true)
         }
-        if (method == null) {
-            LogUtils.e(TAG, "FrameFragment.onTabChanged 未找到")
-            return
-        }
-        HookUtils.hookAfter(method) { param ->
-            val tabs = barTabs ?: return@hookAfter
-            val tag = param.args?.getOrNull(0) as? String
-            val indexByTag = indexByTag(tag)
-            tabs.post {
-                try {
-                    val target = if (indexByTag >= 0) indexByTag else selectedIndexIn(nativeItems) ?: return@post
-                    if (target != tabs.selectedIndex) {
-                        tabs.setSelectedIndex(target, true)
-                        applyTabColors(tabs)
+        if (method != null) {
+            HookUtils.hookAfter(method) { param ->
+                val tabs = barTabs ?: return@hookAfter
+                val tag = param.args?.getOrNull(0) as? String
+                val indexByTag = indexByTag(tag)
+                tabs.post {
+                    try {
+                        val target = if (indexByTag >= 0) indexByTag else selectedIndexIn(nativeItems) ?: return@post
+                        if (target != tabs.selectedIndex) {
+                            tabs.setSelectedIndex(target, true)
+                            applyTabColors(tabs)
+                        }
+                    } catch (e: Throwable) {
+                        LogUtils.e(TAG, "sync: ${e.message}")
                     }
-                } catch (e: Throwable) {
-                    LogUtils.e(TAG, "sync: ${e.message}")
                 }
             }
         }
     }
 
-    // ───────────────────────── 挂载 ─────────────────────────
-
-    /**
-     * 液态玻璃控件会被库 portal 到 DecorView 的最顶层，不再受 DragFrameLayout 的
-     * 显隐约束。因此必须自己跟随 QQ 的底栏显隐：
-     * 1. FrameFragment.setTabBarHide(true) 是 QQ 隐藏底栏的总入口（进入其他页面时）；
-     * 2. 宿主 DragFrameLayout 自身被 GONE（主页 Fragment 被 hide）时也要收起。
-     */
     private fun hookTabBarVisibility() {
         val clazz = findHostClass(FRAME_FRAGMENT) ?: return
         val boolType = Boolean::class.javaPrimitiveType ?: return
         val method = clazz.declaredMethods.firstOrNull { candidate ->
-            candidate.name == "setTabBarHide" &&
-                candidate.returnType == Void.TYPE &&
-                candidate.parameterTypes.size == 1 &&
-                candidate.parameterTypes[0] == boolType
+            candidate.name == "setTabBarHide" && candidate.returnType == Void.TYPE && candidate.parameterTypes.size == 1 && candidate.parameterTypes[0] == boolType
         }
-        if (method == null) {
-            LogUtils.e(TAG, "FrameFragment.setTabBarHide 未找到")
-            return
-        }
-        HookUtils.hookAfter(method) { param ->
-            val hide = param.args?.getOrNull(0) as? Boolean ?: return@hookAfter
-            tabBarHide = hide
-            applyBarVisibility()
+        if (method != null) {
+            HookUtils.hookAfter(method) { param ->
+                val hide = param.args?.getOrNull(0) as? Boolean ?: return@hookAfter
+                tabBarHide = hide
+                applyBarVisibility()
+            }
         }
     }
 
-    /** 宿主被挂载/卸载时立刻重新判断一次显隐（detach 后不会再收到全局布局回调） */
+    /** 
+     * 关键修改1：拦截 QQ 频道的衬底高度设置。
+     * 日志显示 setTabHeight 每次都会把高度设置为 146 等，导致列表被截断。
+     * 这里直接拦截它，强制高度为 0，彻底解决截断问题。
+     */
+    private fun hookDiscoveryTabStrip() {
+        val clazz = findHostClass(DISCOVERY_FRAGMENT) ?: return
+        
+        // 拦截 setTabHeight(int) 并强制传 0
+        val setTabHeightMethod = clazz.declaredMethods.firstOrNull {
+            it.name == "setTabHeight" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType
+        }
+        if (setTabHeightMethod != null) {
+            HookUtils.hookBefore(setTabHeightMethod) { param ->
+                val args = param.args
+                if (args != null && args.isNotEmpty()) {
+                    args[0] = 0
+                }
+            }
+        }
+
+        // 原有的衬底方法拦截
+        val candidates = clazz.declaredMethods.filter { candidate ->
+            candidate.returnType == Void.TYPE && candidate.parameterTypes.isEmpty() &&
+            (candidate.modifiers and Modifier.PRIVATE) != 0 && (candidate.modifiers and Modifier.STATIC) == 0 && !candidate.isSynthetic
+        }
+        if (candidates.size == 1) {
+            HookUtils.hookBefore(candidates[0]) { param -> param.result = null }
+        }
+    }
+
     private val hostAttachListener = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) {
             watchTree(v as ViewGroup)
             applyBarVisibility()
         }
-
         override fun onViewDetachedFromWindow(v: View) = applyBarVisibility()
     }
 
-    /** 注册一次全局布局监听，宿主不可见时把 portal 出去的玻璃栏一并收起 */
     private fun attachVisibilityWatcher(parent: ViewGroup) {
         val previous = visibilityWatcherHost.get()
         if (previous !== parent) {
@@ -311,10 +253,9 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         applyBarVisibility()
     }
 
-    /** ViewTreeObserver 会随 attach 合并/替换，换树时重新挂一次 */
     private fun watchTree(parent: ViewGroup) {
         val observer = parent.viewTreeObserver
-        val previous = watchedObserver?.get()
+        val previous = watchedObserver.get()
         if (previous === observer) return
         if (previous != null && previous.isAlive) {
             previous.removeOnGlobalLayoutListener(layoutListener)
@@ -324,32 +265,50 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         watchedObserver = WeakReference(observer)
     }
 
-    private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { applyBarVisibility() }
+    private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
+        applyBarVisibility()
+        // 关键修改2：每次布局更新时，强制清空列表底部 Padding，并打穿障碍
+        fixRecyclerViewPadding()
+    }
 
     private fun applyBarVisibility() {
         val tabs = barTabs ?: return
         val host = barHost.get()
-        val shown = host != null && host.isShown && host.windowVisibility == View.VISIBLE &&
-            !tabBarHide && !isDrawerOpen(host)
-        // 必须用 INVISIBLE：GONE 会让 portal 占位视图测不到尺寸，库停止同步位置，
-        // 再次显示时就会错位。INVISIBLE 只是不绘制，布局与 portal 同步都照常。
+        val shown = host != null && host.isShown && host.windowVisibility == View.VISIBLE && !tabBarHide && !isDrawerOpen(host)
         val target = if (shown) View.VISIBLE else View.INVISIBLE
         if (tabs.visibility != target) tabs.visibility = target
     }
 
     /**
-     * 抽屉（首页右滑拉出的设置页）是否展开。
-     *
-     * 它和底栏同在 DrawerFrame 下，但玻璃底栏已被库 portal 到 DecorView 顶层，
-     * 抽屉盖上来时不会自动被遮住，必须自己收起；收起时也顺带避开了
-     * 抽屉滑入过程中 portal 重算位置导致的底栏上浮。
-     *
-     * 判定依据：抽屉面板关闭时是 GONE，展开时才置为 VISIBLE。面板的显隐变化会触发
-     * 一次 layout，正好由这里的全局布局监听捕获，无需额外 hook 抽屉的混淆方法。
+     * 遍历当前 Activity 的所有 RecyclerView，打穿底部。
+     * 让内容直接滑动到底栏下方，解决列表被截断/留白问题。
      */
+    private fun fixRecyclerViewPadding() {
+        try {
+            val activity = barHost.get()?.context?.let { findActivity(it) } ?: return
+            val decor = activity.window?.decorView as? ViewGroup ?: return
+            clearRecyclerViewPadding(decor)
+        } catch (_: Throwable) {}
+    }
+
+    private fun clearRecyclerViewPadding(view: View) {
+        // 模块不依赖 androidx，这里按类名判断；RecyclerView 的匿名子类也以它开头
+        if (view is ViewGroup && view.javaClass.name.startsWith(RECYCLER_VIEW)) {
+            // 强制清空底部 Padding，并允许内容滑动到 Padding 区域
+            if (view.paddingBottom != 0 || view.clipToPadding) {
+                view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, 0)
+                view.clipToPadding = false
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                clearRecyclerViewPadding(view.getChildAt(i))
+            }
+        }
+    }
+
     private fun isDrawerOpen(host: ViewGroup?): Boolean {
-        val drawer = findAncestorByTypeName(host ?: return false, DRAWER_FRAME) as? ViewGroup
-            ?: return false
+        val drawer = findAncestorByTypeName(host ?: return false, DRAWER_FRAME) as? ViewGroup ?: return false
         for (i in 0 until drawer.childCount) {
             val child = drawer.getChildAt(i)
             if (!child.javaClass.name.contains(SETTING_ME_PANEL)) continue
@@ -358,17 +317,10 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         return false
     }
 
-    /**
-     * 模块注入晚于 TabFrameLayout 的创建，而且它是代码 new 出来的（不会回调 onFinishInflate），
-     * 所以只能借 Activity 回到前台时在视图树里主动找它。
-     */
     private fun hookActivityResume() {
         val clazz = findHostClass(BASE_ACTIVITY) ?: return
-        val method = clazz.declaredMethods.firstOrNull {
-            it.name == "doOnResume" && it.parameterTypes.isEmpty()
-        } ?: clazz.declaredMethods.firstOrNull {
-            it.name == "onResume" && it.parameterTypes.isEmpty()
-        } ?: return
+        val method = clazz.declaredMethods.firstOrNull { it.name == "doOnResume" && it.parameterTypes.isEmpty() }
+            ?: clazz.declaredMethods.firstOrNull { it.name == "onResume" && it.parameterTypes.isEmpty() } ?: return
         HookUtils.hookAfter(method) { param ->
             val activity = param.thisObject as? Activity ?: return@hookAfter
             val decor = activity.window?.decorView as? ViewGroup ?: return@hookAfter
@@ -377,7 +329,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         }
     }
 
-    /** 主页要等启动流程走完才建好，分几次扫描，命中就挂 */
     private fun scheduleScan() {
         val handler = Handler(Looper.getMainLooper())
         for (delay in longArrayOf(800L, 2000L, 4000L, 8000L)) {
@@ -385,7 +336,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         }
     }
 
-    /** 从 ActivityThread 拿当前所有 Activity，找带 TabFrameLayout 的那个 */
     private fun scanCurrentActivities() {
         try {
             val threadClass = Class.forName("android.app.ActivityThread")
@@ -407,19 +357,22 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
     }
 
     private fun install(root: ViewGroup) {
-        val tabLayout = findViewByTypeName(root, QQ_TAB_LAYOUT) as? ViewGroup ?: run {
-            LogUtils.e(TAG, "QQTabLayout not found")
-            return
+        val tabLayout = findViewByTypeName(root, QQ_TAB_LAYOUT) as? ViewGroup ?: return
+        val parent = tabLayout.parent as? ViewGroup ?: return
+        
+        // 关键修改3：清理父容器和兄弟节点的背景，防止两侧出现白块/黑块
+        parent.setBackground(null)
+        parent.setBackgroundColor(Color.TRANSPARENT)
+        for (i in 0 until parent.childCount) {
+            val sibling = parent.getChildAt(i)
+            if (sibling !== tabLayout) {
+                sibling.setBackground(null)
+                sibling.setBackgroundColor(Color.TRANSPARENT)
+            }
         }
-        val parent = tabLayout.parent as? ViewGroup ?: run {
-            LogUtils.e(TAG, "QQTabLayout 没有父容器")
-            return
-        }
+
         val items = collectTabItems(tabLayout)
-        if (items.isEmpty()) {
-            LogUtils.e(TAG, "未收集到原生 tab item")
-            return
-        }
+        if (items.isEmpty()) return
 
         hideNative(tabLayout)
         hideBlurSiblings(parent, tabLayout)
@@ -431,7 +384,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
             return
         }
 
-        // 换了宿主（Activity 重建 / 底栏重建出新容器）：先拆掉旧的
         existing?.let { old ->
             old.removeOnAttachStateChangeListener(attachListener)
             (old.parent as? ViewGroup)?.removeView(old)
@@ -453,7 +405,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
                 applyTabColors(tabs)
                 val item = nativeItems.getOrNull(index) ?: return
                 if (!item.performClick()) {
-                    // tab item 没有点击监听时退回 QQTabLayout.setCurrentTab
                     invokeSetCurrentTab(tabLayout, index)
                 }
             }
@@ -473,10 +424,7 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         try {
             parent.addView(tabs, lp)
         } catch (e: Throwable) {
-            parent.addView(
-                tabs,
-                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(context, heightDp))
-            )
+            parent.addView(tabs, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(context, heightDp)))
         }
 
         barTabs = tabs
@@ -493,7 +441,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
             buildTabs(tabs, items)
             applyTabColors(tabs)
         }
-        // 重复扫描时只校正显隐，避免每次 refreshCaptureTabs 触发重采样
         applyBarVisibility()
     }
 
@@ -513,18 +460,14 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         applyBarTheme(tabs)
     }
 
-    /** 托盘/重音/正文色只在底栏重建或主题变化时设置一次，避免每次选中都重建图层 */
     private fun applyBarTheme(tabs: LiquidBottomTabs) {
         val dark = isDarkTheme(tabs.context)
         tabs.setContainerColor(if (dark) CONTAINER_DARK else CONTAINER_LIGHT)
-        // setContainerColor 内部会重建图层并把投影恢复成 Shadow.DEFAULT（24dp / 10% 黑），
-        // 在浅色页面上就是托盘外一圈灰影，所以必须紧跟着再清一次
         tabs.panelView.clearShadow()
         tabs.setAccentColor(if (dark) ACCENT_DARK else ACCENT_LIGHT)
         tabs.setContentColor(if (dark) CONTENT_DARK else CONTENT_LIGHT)
     }
 
-    /** 选中项用重音色，其余用正文色；同时把图标按同样的颜色着色以保证暗色可读 */
     private fun applyTabColors(tabs: LiquidBottomTabs) {
         val dark = isDarkTheme(tabs.context)
         val accent = if (dark) ACCENT_DARK else ACCENT_LIGHT
@@ -539,9 +482,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         tabs.refreshCaptureTabs()
     }
 
-    // ───────────────────────── 原生视图处理 ─────────────────────────
-
-    /** 隐藏原生底栏，并注册一次全局布局监听持续压制 */
     private fun hideNative(view: View) {
         view.visibility = View.GONE
         if (guardedViews.containsKey(view)) return
@@ -551,12 +491,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         }
     }
 
-    /**
-     * 隐藏与原生底栏同父的装饰视图：
-     * - QQBlurViewWrapper：底栏毛玻璃底板，不隐藏会留下一条底栏形状的框；
-     * - 底栏上方的 1px 分隔线（android.view.View + 极扁高度 + 有背景）：不隐藏会在玻璃栏上方留一条细线；
-     * - 类名带 Divider 的视图。
-     */
     private fun hideBlurSiblings(parent: ViewGroup, tabLayout: View) {
         for (i in 0 until parent.childCount) {
             val child = parent.getChildAt(i)
@@ -572,16 +506,13 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         }
     }
 
-    /** 判定底栏上方的 1px 分隔线：普通 View、固定且极扁的高度、带背景色 */
     private fun isThinDivider(view: View): Boolean {
         val lp = view.layoutParams ?: return false
         val height = lp.height
-        if (height <= 0) return false
-        if (height > dp(view.context, 2f)) return false
+        if (height <= 0 || height > dp(view.context, 2f)) return false
         return view.background != null
     }
 
-    /** 收集原生 tab item：取包含最多 TabDragAnimationView 的子容器作为 strip，取其直接子项 */
     private fun collectTabItems(tabLayout: ViewGroup): List<View> {
         val strip = findTabStrip(tabLayout)
         if (strip != null) {
@@ -595,14 +526,12 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
             }
             if (direct.size >= 2) return direct
         }
-        // 兜底：枚举所有 TabDragAnimationView，映射回 strip 的直接子项
         val drags = ArrayList<View>()
         collectDragViews(tabLayout, drags)
         val boundary = strip ?: tabLayout
         return drags.mapNotNull { tabItemOf(it, boundary) }.distinct()
     }
 
-    /** strip = TabLayout 内部承载所有 TabView 的那个子容器（按 TabDragAnimationView 数量判定） */
     private fun findTabStrip(tabLayout: ViewGroup): ViewGroup? {
         var best: ViewGroup? = null
         var bestCount = 0
@@ -639,7 +568,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         }
     }
 
-    /** 从 dragView 向上找到 boundary 的直接子项，即一个完整的 tab item */
     private fun tabItemOf(view: View, boundary: ViewGroup): View? {
         var current: View = view
         while (true) {
@@ -666,13 +594,10 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         }
     }
 
-    /** tab item 没有点击监听时的兜底：反射调用 QQTabLayout.setCurrentTab(int) */
     private fun invokeSetCurrentTab(tabLayout: ViewGroup, index: Int) {
         try {
             val method = tabLayout.javaClass.methods.firstOrNull { candidate ->
-                candidate.name == "setCurrentTab" &&
-                    candidate.parameterTypes.size == 1 &&
-                    candidate.parameterTypes[0] == Int::class.javaPrimitiveType
+                candidate.name == "setCurrentTab" && candidate.parameterTypes.size == 1 && candidate.parameterTypes[0] == Int::class.javaPrimitiveType
             } ?: return
             method.invoke(tabLayout, index)
         } catch (e: Throwable) {
@@ -680,15 +605,12 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         }
     }
 
-    // ───────────────────────── 图标 / 文字提取 ─────────────────────────
-
     private fun labelOf(item: View): String {
         val text = findTextView(item)?.text?.toString()?.trim().orEmpty()
         if (text.isNotEmpty()) return text
         return item.contentDescription?.toString()?.trim().orEmpty()
     }
 
-    /** 图标优先取 TabDragAnimationView 里的 Drawable 字段，取不到再退回 ImageView */
     private fun iconOf(item: View): Drawable? {
         val dragView = findTabDragView(item)
         if (dragView != null) {
@@ -698,11 +620,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         return imageView?.drawable?.let { cloneDrawable(it) }
     }
 
-    /**
-     * 读取 TabDragAnimationView 的图标 Drawable：
-     * 先按已知的混淆字段名 f/h/i/q/r，再按字段类型兜底扫描。
-     * 字段是 int 资源 id 时按资源加载。
-     */
     private fun readDrawableField(view: View): Drawable? {
         for (name in arrayOf("f", "h", "i", "q", "r")) {
             try {
@@ -711,14 +628,10 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
                 when (val value = field.get(view)) {
                     is Drawable -> if (isUsableIcon(value)) return value
                     is Int -> if (value != 0) {
-                        runCatching { view.context.getDrawable(value) }
-                            .getOrNull()
-                            ?.let { if (isUsableIcon(it)) return it }
+                        runCatching { view.context.getDrawable(value) }.getOrNull()?.let { if (isUsableIcon(it)) return it }
                     }
                 }
-            } catch (_: Throwable) {
-                // 该字段不存在，继续下一个
-            }
+            } catch (_: Throwable) {}
         }
         for (field in view.javaClass.declaredFields) {
             if (field.isSynthetic) continue
@@ -727,16 +640,13 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
                 field.isAccessible = true
                 val value = field.get(view) as? Drawable ?: continue
                 if (isUsableIcon(value)) return value
-            } catch (_: Throwable) {
-                // 忽略单个字段读取失败
-            }
+            } catch (_: Throwable) {}
         }
         return null
     }
 
     private fun isUsableIcon(drawable: Drawable): Boolean = drawable !is ColorDrawable
 
-    /** 复制一份 Drawable，避免与原 View 共享状态 */
     private fun cloneDrawable(drawable: Drawable): Drawable? {
         return try {
             (drawable.constantState?.newDrawable() ?: drawable).mutate()
@@ -787,7 +697,6 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         return null
     }
 
-    /** 沿父链向上找一个指定类名的祖先 */
     private fun findAncestorByTypeName(view: View, className: String): View? {
         var parent: ViewParent? = view.parent
         while (parent is View) {
@@ -797,25 +706,17 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         return null
     }
 
-    // ───────────────────────── 工具方法 ─────────────────────────
-
     private fun findHostClass(name: String): Class<*>? =
         XposedHelpers.findClassIfExists(name, ReflectUtils.hostClassLoader)
 
     private fun dp(context: Context, value: Float): Int =
         Math.round(value * context.resources.displayMetrics.density)
 
-    /** 底栏高度（dp），模块首页可调，默认 58 */
     private fun barHeightDp(): Float =
-        ModuleConfig.getInt(KEY_HEIGHT_DP, DEFAULT_HEIGHT_DP)
-            .coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP)
-            .toFloat()
+        ModuleConfig.getInt(KEY_HEIGHT_DP, DEFAULT_HEIGHT_DP).coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP).toFloat()
 
-    /** 左右留白（dp），越小底栏越宽，默认 36 */
     private fun barSideMarginDp(): Float =
-        ModuleConfig.getInt(KEY_SIDE_MARGIN_DP, DEFAULT_SIDE_MARGIN_DP)
-            .coerceIn(0, MAX_SIDE_MARGIN_DP)
-            .toFloat()
+        ModuleConfig.getInt(KEY_SIDE_MARGIN_DP, DEFAULT_SIDE_MARGIN_DP).coerceIn(0, MAX_SIDE_MARGIN_DP).toFloat()
 
     private fun isDarkTheme(context: Context): Boolean {
         return try {
@@ -832,6 +733,7 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
     private fun luminance(color: Int): Float =
         (0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color)) / 255f
 
+    @Suppress("DEPRECATION")
     private fun navigationBarHeight(context: Context): Int {
         val activity = findActivity(context)
         if (activity != null && Build.VERSION.SDK_INT >= 23) {

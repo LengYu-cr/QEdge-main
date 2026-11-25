@@ -37,7 +37,7 @@ public class WelcomeQuitFeature implements ColdRainFeature {
             sb.append("退群提示设置：\n");
             sb.append("状态：").append(enabled ? "开启" : "关闭").append("\n");
             sb.append("提示语：").append(msg).append("\n\n");
-            sb.append("发送【退群提示开/关】开启或关闭\n");
+            sb.append("发送【开启退群提示/关闭退群提示】开启或关闭\n");
             sb.append("发送【设置退群提示 内容】设置提示语\n");
             sb.append("可用变量：{qq} 退群成员QQ\n");
             core.reply(msgData, sb.toString());

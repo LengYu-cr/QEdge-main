@@ -14,6 +14,7 @@ import org.json.JSONObject;
 import com.tencent.qqnt.kernel.nativeinterface.MsgElement;
 import com.tencent.qqnt.kernelpublic.nativeinterface.Contact;
 import com.tencent.mobileqq.data.troop.TroopInfo;
+import me.lengyu.qedge.coldrain.ai.ColdRainAi;
 import me.lengyu.qedge.coldrain.features.BanDetectionFeature;
 import me.lengyu.qedge.coldrain.features.GroupManagerFeature;
 import me.lengyu.qedge.coldrain.features.MenuFeature;
@@ -24,8 +25,6 @@ import me.lengyu.qedge.coldrain.features.StatusFeature;
 import me.lengyu.qedge.coldrain.features.WelcomeJoinFeature;
 import me.lengyu.qedge.coldrain.features.WelcomeQuitFeature;
 import me.lengyu.qedge.coldrain.features.VideoParseFeature;
-import me.lengyu.qedge.coldrain.features.ImageMenuFeature;
-import me.lengyu.qedge.coldrain.features.VideoMenuFeature;
 import me.lengyu.qedge.coldrain.features.MusicMenuFeature;
 import me.lengyu.qedge.coldrain.features.ImageFeature;
 import me.lengyu.qedge.coldrain.features.WeatherFeature;
@@ -45,6 +44,7 @@ import me.lengyu.qedge.utils.Toasts;
 import me.lengyu.qedge.utils.qq.QQCurrentEnv;
 import me.lengyu.qedge.utils.ReflectUtils;
 import me.lengyu.qedge.utils.qq.CookieTool;
+import me.lengyu.qedge.utils.qq.FriendTool;
 import me.lengyu.qedge.utils.qq.MsgTool;
 /**
  * @Author 冷雨
@@ -115,6 +115,8 @@ public class ColdRainCore {
         WelcomeQuitFeature.registerListeners(this);
         BlackWhiteListFeature.registerListeners(this);
         HourlyChimeFeature.startTimer(this);
+        // 冷雨AI 独立运行：只受 ai_enabled 控制，与冷雨Java 总开关无关
+        ColdRainAi.getInstance().init(context);
     }
 
     private File dataDir;
@@ -454,8 +456,6 @@ public class ColdRainCore {
         features.put("feature_ban", new BanDetectionFeature());
         features.put("feature_query", new QueryFeature());
         features.put("feature_video_parse", new VideoParseFeature());
-        features.put("feature_image_menu", new ImageMenuFeature());
-        features.put("feature_video_menu", new VideoMenuFeature());
         features.put("feature_music", new MusicMenuFeature());
         features.put("feature_image", new ImageFeature());
         features.put("feature_weather", new WeatherFeature());
@@ -615,7 +615,6 @@ public class ColdRainCore {
         if (text == null) return false;
         text = text.trim();
         return text.equals("赞我点赞") ||
-            text.equals("图片菜单") ||
             text.equals("查询系统") ||
             text.equals("音乐菜单") ||
             text.equals("签到系统") ||
@@ -675,8 +674,6 @@ public class ColdRainCore {
         {"天气系统", "feature_weather"},
         {"整点报时", "feature_hourly"},
         {"视频解析", "feature_video_parse"},
-        {"图片菜单", "feature_image_menu"},
-        {"视频菜单", "feature_video_menu"},
         {"音乐菜单", "feature_music"},
         {"图片功能", "feature_image"},
         {"自助上管", "feature_autoadmin"},
@@ -777,29 +774,97 @@ public class ColdRainCore {
     }
 
     public boolean isAdminOrSelf(MsgData msgData) {
+        if (msgData == null) return false;
         if (msgData.sendType == 1) return true;
 
-        String uin = msgData.userUin;
-        if (uin == null || uin.isEmpty()) {
-            uin = msgData.userUid;
+        String myUin = getMyUin();
+        String globalAdmins = getGlobalAdmins();
+        String groupAdmins = null;
+        if (msgData.type == 2 && msgData.peerUin != null && !msgData.peerUin.isEmpty()) {
+            groupAdmins = getGroupAdmins(msgData.peerUin);
         }
-        if (uin == null || uin.isEmpty()) return false;
+
+        for (String uin : resolveUins(msgData)) {
+            if (!myUin.isEmpty() && uin.equals(myUin)) return true;
+            if (matchesAdminList(globalAdmins, uin)) return true;
+            if (groupAdmins != null && matchesAdminList(groupAdmins, uin)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * AI 代管等级：2=主人/全局代管，1=本群代管，0=普通群友。
+     * 用于外部 MCP 工具按服务限制最低使用权限。
+     */
+    public int aiPermissionLevel(MsgData msgData) {
+        if (msgData == null) return 0;
+        if (msgData.sendType == 1) return 2;
 
         String myUin = getMyUin();
-        if (!myUin.isEmpty() && uin.equals(myUin)) return true;
-
         String globalAdmins = getGlobalAdmins();
-        if (matchesAdminList(globalAdmins, uin)) return true;
-
+        String groupAdmins = null;
         if (msgData.type == 2 && msgData.peerUin != null && !msgData.peerUin.isEmpty()) {
-            String groupAdmins = getGroupAdmins(msgData.peerUin);
-            if (matchesAdminList(groupAdmins, uin)) return true;
+            groupAdmins = getGroupAdmins(msgData.peerUin);
         }
 
-        // 鉴权失败时输出一条日志，便于确认 senderUin 是否取到真实 QQ 号
-        LogUtils.d(TAG, "isAdminOrSelf denied: uin=" + uin + ", sendType=" + msgData.sendType
-                + ", type=" + msgData.type + ", peerUin=" + msgData.peerUin);
-        return false;
+        int level = 0;
+        for (String uin : resolveUins(msgData)) {
+            if (!myUin.isEmpty() && uin.equals(myUin)) return 2;
+            if (matchesAdminList(globalAdmins, uin)) return 2;
+            if (groupAdmins != null && matchesAdminList(groupAdmins, uin)) level = 1;
+        }
+        return level;
+    }
+
+    /**
+     * 还原消息里能代表「这个人」的 QQ 号。
+     * 私聊只认 userUin：peerUin 在私聊里是对方的 UID，不是 QQ 号，拿它比权限永远比不到。
+     */
+    public ArrayList<String> resolveUins(MsgData msgData) {
+        ArrayList<String> out = new ArrayList<>();
+        if (msgData == null) return out;
+        addUin(out, msgData.userUin);
+        addUin(out, toUin(msgData.userUid));
+        return out;
+    }
+
+    /** 发送者 QQ 号：私聊用 userUin，取不到再用 uid 反查 */
+    public String resolveSenderUin(MsgData msgData) {
+        if (msgData == null) return "";
+        if (FriendTool.isValidUin(msgData.userUin)) return msgData.userUin;
+        return toUin(msgData.userUid);
+    }
+
+    /**
+     * 私聊会话标识：收到的私聊用 userUin（QQ 号）；自己发的消息 userUin 是本机号，
+     * 这时用 peerUin 当会话标识（可能是 UID，只用于区分会话，不作 QQ 号使用）。
+     */
+    public String resolvePrivateTarget(MsgData msgData) {
+        if (msgData == null) return "";
+        String myUin = getMyUin();
+        boolean selfSent = msgData.sendType == 1
+                || (!myUin.isEmpty() && myUin.equals(msgData.userUin));
+        String target = selfSent ? msgData.peerUin : msgData.userUin;
+        if (target == null || target.isEmpty()) {
+            target = selfSent ? msgData.userUin : msgData.peerUin;
+        }
+        return target == null ? "" : target.trim();
+    }
+
+    /** 只收合法 QQ 号，过滤 0 / 空 / uid */
+    private static void addUin(ArrayList<String> out, String raw) {
+        if (!FriendTool.isValidUin(raw)) return;
+        if (!out.contains(raw)) out.add(raw);
+    }
+
+    private static String toUin(String uid) {
+        if (uid == null || uid.isEmpty()) return "";
+        try {
+            String uin = FriendTool.getUinFromUid(uid);
+            return FriendTool.isValidUin(uin) ? uin : "";
+        } catch (Throwable e) {
+            return "";
+        }
     }
 
     public boolean isAdminOrSelfForUin(String groupUin, String uin) {
@@ -847,10 +912,6 @@ public class ColdRainCore {
                 case "卡片":
                     sendCardReply(qun, text, mtype);
                     break;
-                case "image":
-                case "图片":
-                    sendImageReply(qun, text, mtype);
-                    break;
                 case "forward":
                 case "转发":
                     sendForwardReply(msgData, text);
@@ -892,10 +953,6 @@ public class ColdRainCore {
                 case "card":
                 case "卡片":
                     sendCardReply(peerUin, text, type);
-                    break;
-                case "image":
-                case "图片":
-                    sendImageReply(peerUin, text, type);
                     break;
                 case "markdown":
                 case "MarkDown":
@@ -965,36 +1022,6 @@ public class ColdRainCore {
             LogUtils.e(TAG, "sendCardReply error: " + e.getMessage());
             MsgTool.sendMsg(qun, text, mtype);
             Toasts.showToast("发送卡片失败");
-        }
-    }
-
-    private void sendImageReply(String qun, String text, int mtype) {
-        try {
-            if (text.contains("[pic=")) {
-                MsgTool.sendMsg(qun, text, mtype);
-                return;
-            }
-            String pic = getString("image_mode_bg", "");
-            text = text.replace("𝒥𝒶𝓋𝒶", "JAVA");
-            text = text.replace("╰┅━ 赞助作者 ━┅╯", "赞助作者");
-            text = text.replace("║", "");
-            text = text.replace("+", "[and]");
-            text = text.replace("\n", "↔");
-            if (pic.isEmpty()) {
-                pic = "https://api.yuafeng.cn/API/ly/bizhi.php";
-            }
-            if (!pic.startsWith("http")) {
-                pic = "https://api.yuafeng.cn/API/ly/bizhi.php";
-            }
-            String imgUrl = "https://api.yuafeng.cn/API/ly/ttf/gjtwhc.php?text=" +
-                java.net.URLEncoder.encode(text, "UTF-8") +
-                "&image=" + java.net.URLEncoder.encode(pic, "UTF-8") +
-                "&fontsize=50";
-            MsgTool.sendPic(qun, imgUrl, mtype);
-        } catch (Throwable e) {
-            LogUtils.e(TAG, "sendImageReply error: " + e.getMessage());
-            MsgTool.sendMsg(qun, text, mtype);
-            Toasts.showToast("发送图片失败");
         }
     }
 

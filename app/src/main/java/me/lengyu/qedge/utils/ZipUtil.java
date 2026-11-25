@@ -11,6 +11,7 @@ import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Enumeration;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
@@ -190,6 +191,44 @@ public final class ZipUtil {
         }
         try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(zipFile)), StandardCharsets.UTF_8)) {
             fileToZip(zos, sourceFile, "");
+        }
+    }
+
+    /**
+     * 将整个文件夹压缩为 zip 文件，可跳过根目录下的指定子文件夹
+     *
+     * @param sourceFilePath 源文件夹路径
+     * @param toPath         生成的 zip 文件路径（含文件名）
+     * @param excludedNames  根目录下需要跳过的子文件夹名（只匹配直接子项，不含更深层级）
+     * @throws Exception 压缩失败时抛出
+     */
+    public static void fileToZip(String sourceFilePath, String toPath, Set<String> excludedNames) throws Exception {
+        File sourceFile = new File(sourceFilePath);
+        if (!sourceFile.exists()) {
+            throw new RuntimeException("源目录不存在: " + sourceFilePath);
+        }
+        if (!sourceFile.isDirectory()) {
+            throw new RuntimeException("源不是文件夹: " + sourceFilePath);
+        }
+        File zipFile = new File(toPath);
+        if (zipFile.getParentFile() != null && !zipFile.getParentFile().exists()) {
+            zipFile.getParentFile().mkdirs();
+        }
+        if (!zipFile.exists() && !zipFile.createNewFile()) {
+            throw new IOException("创建 zip 文件失败: " + toPath);
+        }
+        try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(zipFile)), StandardCharsets.UTF_8)) {
+            String rootPath = sourceFile.getName() + "/";
+            zos.putNextEntry(new ZipEntry(rootPath));
+            File[] files = sourceFile.listFiles();
+            if (files != null) {
+                for (File file : files) {
+                    if (file.isDirectory() && excludedNames != null && excludedNames.contains(file.getName())) {
+                        continue;
+                    }
+                    fileToZip(zos, file, rootPath);
+                }
+            }
         }
     }
 

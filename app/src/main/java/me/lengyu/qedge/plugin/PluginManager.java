@@ -28,6 +28,10 @@ public class PluginManager {
     // 保存正在运行的插件的Compiler实例，key为pluginId
     public static final Map<String, PluginCompiler> runningCompilers = new ConcurrentHashMap<>();
 
+    // 脚本使用频率：key为pluginId，value为累计加载次数，持久化到 data/PluginUsageCount.dat
+    public static final Map<String, Integer> usageCounts = new ConcurrentHashMap<>();
+    private static final String USAGE_FILE = "PluginUsageCount.dat";
+
     private static File pluginDir;
 
     private static File getPluginDir() {
@@ -59,6 +63,46 @@ public class PluginManager {
 
         checkDuplicateIds();
         loadAutoLoadConfig();
+        loadUsageCount();
+    }
+
+    private static void loadUsageCount() {
+        usageCounts.clear();
+        String content = ObjectStore.loadString("data", USAGE_FILE);
+        if (content == null || content.isEmpty()) return;
+        try {
+            org.json.JSONObject json = new org.json.JSONObject(content);
+            java.util.Iterator<String> keys = json.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                usageCounts.put(key, json.optInt(key, 0));
+            }
+        } catch (Exception e) {
+            LogUtils.e("PluginManager", "loadUsageCount failed: " + e.getMessage());
+        }
+    }
+
+    private static void saveUsageCount() {
+        try {
+            org.json.JSONObject json = new org.json.JSONObject();
+            for (Map.Entry<String, Integer> entry : usageCounts.entrySet()) {
+                json.put(entry.getKey(), entry.getValue());
+            }
+            ObjectStore.saveString("data", USAGE_FILE, json.toString());
+        } catch (Exception e) {
+            LogUtils.e("PluginManager", "saveUsageCount failed: " + e.getMessage());
+        }
+    }
+
+    /** 脚本累计加载次数，未加载过返回 0 */
+    public static int getUsageCount(String pluginId) {
+        Integer count = usageCounts.get(pluginId);
+        return count == null ? 0 : count;
+    }
+
+    private static void increaseUsageCount(String pluginId) {
+        usageCounts.put(pluginId, getUsageCount(pluginId) + 1);
+        saveUsageCount();
     }
 
     /**
@@ -120,6 +164,8 @@ public class PluginManager {
             plugin.getCompiler().start();
             // 保存运行中的Compiler
             runningCompilers.put(plugin.getId(), plugin.getCompiler());
+            // 每成功加载一次，使用频率 +1
+            increaseUsageCount(plugin.getId());
             return true;
         } catch (Exception e) {
             // LogUtils.e("[DEBUG-PLUGIN]", "DP-003 ERROR: " + e.getMessage());
@@ -150,6 +196,8 @@ public class PluginManager {
         stopPlugin(plugin);
         plugins.remove(plugin);
         autoLoadList.remove(plugin.getId());
+        usageCounts.remove(plugin.getId());
+        saveUsageCount();
         deleteFile(new File(plugin.getDirPath()));
         saveAutoLoadConfig();
     }

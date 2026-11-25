@@ -51,8 +51,8 @@ class TextDialog(
             setGravity(Gravity.CENTER)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-            // 不使用暗色遮罩背景
-            setDimAmount(0f)
+            // 遮罩降到 0.26，保留页面自定义背景可透视
+            setDimAmount(0.26f)
         }
     }
 
@@ -103,8 +103,7 @@ private fun TextDialogContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth(0.88f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(colors.cardBackground)
+                        .glassDialogSurface(RoundedCornerShape(24.dp))
                         .padding(vertical = 24.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },

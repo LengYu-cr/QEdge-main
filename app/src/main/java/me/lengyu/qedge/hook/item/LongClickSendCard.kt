@@ -26,7 +26,9 @@ class LongClickSendCard : BaseSwitchHookItem() {
     companion object {
         private const val TAG = "LongClickSendCard"
         private const val SP_KEY = "long_click_send_card"
-        private const val LONG_CLICK_TAG = "qedge_send_card_tag"
+        // 用固定常量而不是 String.hashCode() 当 tag key：hash 值一旦最高字节
+        // 落到 0x00/0x01，View.setTag(int,Object) 就会抛 IllegalArgumentException
+        private const val LONG_CLICK_TAG_KEY = 0x02293285
 
         fun isEnabled(): Boolean {
             return ModuleConfig.getBoolean(SP_KEY, false)
@@ -207,8 +209,8 @@ class LongClickSendCard : BaseSwitchHookItem() {
     }
 
     private fun setupLongClick(sendBtn: View, editText: EditText) {
-        if (sendBtn.getTag(LONG_CLICK_TAG.hashCode()) != null) return
-        sendBtn.setTag(LONG_CLICK_TAG.hashCode(), true)
+        if (sendBtn.getTag(LONG_CLICK_TAG_KEY) != null) return
+        sendBtn.setTag(LONG_CLICK_TAG_KEY, true)
 
         sendBtn.setOnLongClickListener { _ ->
             try {

@@ -11,8 +11,8 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XC_MethodReplacement;
 import de.robv.android.xposed.XposedHelpers;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.List;
 import me.lengyu.qedge.utils.ReflectUtils;
 import me.lengyu.qedge.utils.LogUtils;
@@ -188,6 +188,7 @@ public class KuGouHook {
                 hookPackageManagerSignatures();
                 hookPackageManagerHacker();
                 hookPackageInfoHookImpl();
+                hookLoginDetect();
                 hookActivityStartActivity();
             } finally {
                 bridge.close();
@@ -541,6 +542,45 @@ public class KuGouHook {
             LogUtils.e("KuGouHook", "getOriginalSignatures error: " + e.getMessage());
         }
         return null;
+    }
+
+    /**
+     * 拦截酷狗登录/合法性检测 DetectUtils：
+     * 1. 静态无参返回 boolean 的方法（当前是 e()）恒返回 true；
+     * 2. 静态单参 Context 的无返回值方法（当前是 a()，会 startActivity 跳浏览器）直接拦掉不执行。
+     * 类名硬编码，方法名不写死，避免酷狗下次混淆改名（e -> f、a -> b）导致 hook 失效。
+     */
+    private static void hookLoginDetect() {
+        try {
+            Class<?> detectClass = ReflectUtils.hostClassLoader.loadClass("com.kugou.framework.detect.DetectUtils");
+            for (final Method method : detectClass.getDeclaredMethods()) {
+                if (!Modifier.isStatic(method.getModifiers())) continue;
+                Class<?>[] params = method.getParameterTypes();
+
+                if (method.getReturnType() == boolean.class && params.length == 0) {
+                    XposedBridge.hookMethod(method, new XC_MethodReplacement() {
+                        @Override
+                        protected Object replaceHookedMethod(XC_MethodHook.MethodHookParam param) {
+                            return true;
+                        }
+                    });
+                    LogUtils.e("KuGouHook", "hookLoginDetect: 已拦截 " + method.getName() + " -> true");
+                } else if (method.getReturnType() == void.class && params.length == 1
+                        && params[0] == android.content.Context.class) {
+                    XposedBridge.hookMethod(method, new XC_MethodReplacement() {
+                        @Override
+                        protected Object replaceHookedMethod(XC_MethodHook.MethodHookParam param) {
+                            return null;
+                        }
+                    });
+                    LogUtils.e("KuGouHook", "hookLoginDetect: 已拦截 " + method.getName() + "(Context) 不再执行");
+                }
+            }
+        } catch (ClassNotFoundException e) {
+            // 非酷狗大字版/概念版，类不存在，忽略
+        } catch (Throwable e) {
+            LogUtils.e("KuGouHook", "hookLoginDetect error: " + e.getMessage());
+        }
     }
 
     private static void hookActivityStartActivity() {

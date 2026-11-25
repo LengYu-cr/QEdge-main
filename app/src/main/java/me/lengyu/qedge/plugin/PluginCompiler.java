@@ -3,11 +3,14 @@ package me.lengyu.qedge.plugin;
 import java.io.File;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
-import bsh.Interpreter;
+import me.lengyu.rbsh.engine.BshEngine;
+import me.lengyu.rbsh.engine.BshHost;
 import me.lengyu.qedge.hook.MainHook;
 import me.lengyu.qedge.hook.api.OnMenuBuild;
 import me.lengyu.qedge.hook.api.OnPaiYiPai;
@@ -30,8 +33,12 @@ import me.lengyu.qedge.utils.ReflectUtils;
  * @Description 插件编译器
  */
 public class PluginCompiler {
+    /** 只给宿主用的 PluginMethod 方法，不注册成脚本函数 */
+    private static final Set<String> INTERNAL_API_METHODS = new HashSet<>(
+            java.util.Arrays.asList("releaseHooks"));
+
     public final PluginInfo info;
-    private Interpreter interpreter;
+    private BshEngine engine;
     private JsRuntime jsRuntime;
     private final Map<String, String> menuItems = new LinkedHashMap<>();
     private final List<String> msgMenuItem = new ArrayList<>();
@@ -39,6 +46,30 @@ public class PluginCompiler {
     private final PluginMethod api;
     private final PluginCallback callback;
     private final FixClassLoader loader;
+
+    /** 最近一次 eval 的错误文本：rbsh 的返回码不含原因，具体信息只经 onError 回调 */
+    private final StringBuilder lastError = new StringBuilder();
+
+    /** 解释器输出回调：print/println 与语法、运行时错误统一写进模块日志 */
+    private final BshHost host = new BshHost() {
+        @Override
+        public void onOutput(String text) {
+            LogUtils.e("[PLUGIN-OUT][" + info.getId() + "]", text);
+        }
+
+        @Override
+        public void onError(String text) {
+            synchronized (lastError) {
+                lastError.append(text).append('\n');
+            }
+            LogUtils.e("[PLUGIN-ERR][" + info.getId() + "]", text);
+        }
+
+        @Override
+        public void onResult(String text) {
+            LogUtils.e("[PLUGIN-RESULT][" + info.getId() + "]", text);
+        }
+    };
 
     private OnReceiveMsg.ReceiveMsgListener receiveMsgListener;
     private OnSendMsg.SendMsgListener sendMsgListener;
@@ -73,27 +104,35 @@ public class PluginCompiler {
         }
 
         try {
-            interpreter = new Interpreter();
+            engine = BshEngine.create(host);
+            if (engine == null) {
+                LogUtils.e("[DEBUG-PLUGIN]", "DP-004 ERROR: librbsh.so 加载失败: " + BshEngine.loadError());
+                throw new IllegalStateException("librbsh.so load failed: " + BshEngine.loadError());
+            }
+            // 先置 running：engine 建好之后任何一步失败，catch 里的 stop(false) 才会真正执行清理；
+            // 否则 stop() 开头的 !isRunning() 守卫直接 return，nativeCreate 的句柄永远不会销毁。
+            info.setRunning(true);
+
             Object hostContext = HostInfo.getHostContext();
             String currentUin = QQCurrentEnv.getCurrentUin();
             Object classLoader = me.lengyu.qedge.utils.ReflectUtils.hostClassLoader;
 
-            interpreter.set("context", hostContext);
-            interpreter.set("myUin", currentUin);
-            interpreter.set("classLoader", classLoader);
-            interpreter.set("pluginPath", info.getDirPath());
-            interpreter.set("pluginId", info.getId());
-            interpreter.setClassLoader(loader);
-            registerApiMethods(interpreter);
+            engine.setGlobal("context", hostContext);
+            engine.setGlobal("myUin", currentUin);
+            engine.setGlobal("classLoader", classLoader);
+            engine.setGlobal("pluginPath", info.getDirPath());
+            engine.setGlobal("pluginId", info.getId());
+            registerApiMethods(engine);
 
-            info.setRunning(true);
-
-            try {
-                interpreter.source(scriptFile.getAbsolutePath());
-            } catch (bsh.EvalError e) {
-                LogUtils.e("[DEBUG-PLUGIN]", "DP-004 ERROR: BeanShell EvalError");
-                LogUtils.e("[DEBUG-PLUGIN]", e);
-                throw new RuntimeException(e);
+            synchronized (lastError) {
+                lastError.setLength(0);
+            }
+            if (engine.eval(readScriptText(scriptFile), scriptFile.getAbsolutePath(), info.getDirPath()) != 0) {
+                String detail = takeLastError();
+                String message = "script eval failed: " + scriptFile.getAbsolutePath()
+                        + (detail.isEmpty() ? "" : "\n" + detail);
+                LogUtils.e("[DEBUG-PLUGIN]", "DP-004 ERROR: " + message);
+                throw new IllegalStateException(message);
             }
 
             registerCallbacks();
@@ -102,7 +141,8 @@ public class PluginCompiler {
             LogUtils.e("[DEBUG-PLUGIN]", "DP-004 FATAL ERROR: " + e.getMessage());
             LogUtils.e("[DEBUG-PLUGIN]", e);
             stop(false);
-            throw new RuntimeException(e);
+            String message = e.getMessage();
+            throw new RuntimeException(message != null ? message : e.toString(), e);
         }
     }
 
@@ -143,6 +183,9 @@ public class PluginCompiler {
                 DynamicActivityRegistry.unregister(activityName);
             }
             removeCallbacks();
+            // 脚本用 hookBefore/hookAfter 注册的 hook 必须先撤掉：会话销毁后回调仍会触发，
+            // 那时 lambda 会带着已释放的会话指针进 nativeLambdaCall，几秒后直接闪退
+            api.releaseHooks();
             if (jsRuntime != null) {
                 try {
                     jsRuntime.destroy();
@@ -151,8 +194,16 @@ public class PluginCompiler {
                 }
                 jsRuntime = null;
             }
-            if (interpreter != null && interpreter.getNameSpace() != null) {
-                interpreter.getNameSpace().clear();
+            if (engine != null) {
+                // 先停掉回调线程，再销毁会话，避免释放后仍有脚本在跑
+                callback.shutdown();
+                BshEngine e = engine;
+                engine = null;
+                try {
+                    e.close();
+                } catch (Throwable t) {
+                    PluginError.callError(new RuntimeException(t), info);
+                }
             }
             menuItems.clear();
             msgMenuItem.clear();
@@ -217,8 +268,38 @@ public class PluginCompiler {
     }
 
 
-    public Interpreter getInterpreter() {
-        return interpreter;
+    public BshEngine getEngine() {
+        return engine;
+    }
+
+    /** 供 FunctionCalling 等模块获取插件 API */
+    public PluginMethod getApi() {
+        return api;
+    }
+
+    /** 取出并清空最近一次 eval 的错误文本，供抛错时带出具体原因 */
+    public String takeLastError() {
+        synchronized (lastError) {
+            String text = lastError.toString().trim();
+            lastError.setLength(0);
+            return text;
+        }
+    }
+
+    /** 读取脚本文本（UTF-8）：main.java 与 loadJava 共用 */
+    public static String readScriptText(File file) throws java.io.IOException {
+        java.io.InputStream in = new java.io.FileInputStream(file);
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return out.toString("UTF-8");
+        } finally {
+            in.close();
+        }
     }
 
     public JsRuntime getJsRuntime() {
@@ -257,16 +338,18 @@ public class PluginCompiler {
         return QQCurrentEnv.getQQAppInterface();
     }
 
-    private void registerApiMethods(bsh.Interpreter interpreter) {
+    /** 把 PluginMethod 的 public 方法按名字注册成解释器里的顶层函数（同名重载交给运行时按实参分派） */
+    private void registerApiMethods(BshEngine engine) {
         try {
-            bsh.NameSpace nameSpace = interpreter.getNameSpace();
-            int registeredCount = 0;
+            Set<String> registered = new HashSet<>();
             for (java.lang.reflect.Method method : PluginMethod.class.getDeclaredMethods()) {
-                if (java.lang.reflect.Modifier.isPublic(method.getModifiers())
-                        && !method.getName().contains("$")) {
-                    nameSpace.setMethod(new bsh.BshMethod(method, api));
-                    registeredCount++;
-                }
+                if (!Modifier.isPublic(method.getModifiers())) continue;
+                if (method.isSynthetic() || method.getName().contains("$")) continue;
+                // 宿主内部入口不暴露给脚本：误调会一次性撤掉本插件的全部 hook / 广播，
+                // 而插件状态仍是 running，表现为「插件莫名失效」。
+                if (INTERNAL_API_METHODS.contains(method.getName())) continue;
+                if (!registered.add(method.getName())) continue;
+                engine.defineFunction(method.getName(), api, method.getName());
             }
         } catch (Exception e) {
             LogUtils.e("[DEBUG-PLUGIN]", "DP-005 ERROR: registerApiMethods failed: " + e.getMessage());
