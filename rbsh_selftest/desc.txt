@@ -1,0 +1,44 @@
+rbsh 引擎 0.2.3 自检插件（QEdge 侧）。
+
+加载时自动跑 T1~T27，结果在模块日志里搜 [SELFTEST]，同时弹一条 toast 汇总。
+聊天设置 → 插件菜单里也有「RBSH自检 重跑」，可随时再跑一遍。
+
+T1 匿名继承 Thread，run() 回调进脚本                （直接调用 run()，不跨线程）
+T2 class MyTask extends TimerTask，run() 回调进脚本   （命名类继承 Java 类）
+T3 this.getInterface(Runnable)，代理回调进脚本
+T4 loadDex + findClass + newInstance + 反射调用 bridge.dex 里的 Bridge
+T5 new qedge.bridge.Base(){ tick() }，匿名继承插件 dex 里的抽象类
+T6 this.getInterface(插件 dex 里的 qedge.bridge.Callback)
+T7 new Callable(){ call() }，非 void 返回值 + 装箱
+T8 loadDex 之后 import 全限定名，直接 new Bridge()（不用反射）
+T9 loadDex 之后 import 通配符，直接写 Callback.class
+T10 插件 dex 引用模块自身的类（UsesModule → LogUtils）
+T11 匿名继承 QQ 宿主抽象类 BaseMessageObserver，onUpdate 回调
+T12 getInterface(QQ 宿主接口 mqq.observer.BusinessObserver)
+T13 class QqObserver extends QQ 宿主抽象类，命名类回调
+
+0.2.2 缺陷修复回归（与 rust 探针 fix-* 同源）：
+T14 B-1 跨 eval：lambda 直调 + Java 代理回调都还活着
+T15 B-2 赋值左值先于右值求值（a[i++] = i 得 a[0]=1/a[1]=0）
+T16 B-2 复合赋值下标只求值一次（a[idx()] += 5，calls=1）
+T17 B-3 varargs 传预构造数组整传（sum(new int[]{1,2,3})=6）
+T18 B-4 闭包写回捕获变量（两次回调 c=1、c=2）
+T19 A-1 自引用数组打印不栈溢出（输出含 [...]）
+T20 A-2 600 元素 ArrayList 遍历不耗尽 JNI 局部引用表
+T21 D-2 字符串负索引抛 StringIndexOutOfBoundsException
+T22 C-1 this 隐式收口成接口（Thread(Runnable)），收口通路不回归
+T23 C-2 clearClassCache() 前后子类生成与回调均正常
+
+0.2.3 缺陷修复回归：
+T24 B-5 基本类型重载按拓宽打分（abs(1)→Integer、abs(1.5)→Double、abs(3L)→Long）
+T25 C-3 代理调接口 default 方法（Predicate.and），内部回调脚本 test()
+T26 C-4 主线程 non-void 回调（Comparator.compare）返回值不丢
+T27 D-1 synchronized 块内调 ui() 不互等（ui 等待主线程时让出解释器闸门）
+
+手动回归（P1-1：发送拦截不许卡 UI）：
+  输入框输入 SLOWTEST 并发送。脚本里 getMsg 会 sleep(3000)，
+  预期：界面不冻结，消息最多 200ms 后按原文发出（日志里会有一条
+  「getMsg/getSummary 超过 200ms，本次发送不做改写」）。
+
+目录里 bridge.dex 是随插件带的测试 dex（qedge.bridge.Bridge/Base/Callback），
+不要删；bridge-src/ 只是它的源码，留作参考。

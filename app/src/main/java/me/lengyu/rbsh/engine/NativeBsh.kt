@@ -1,6 +1,7 @@
 package me.lengyu.rbsh.engine
 
 import android.os.Looper
+import android.util.Log
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.LockSupport
@@ -13,8 +14,7 @@ import java.util.concurrent.locks.ReentrantLock
  *
  * ```
  * Java_me_lengyu_rbsh_engine_NativeBsh_nativeCreate(JNIEnv*, jobject, jobject host): jlong
- * Java_me_lengyu_rbsh_engine_NativeBsh_nativeEval  (JNIEnv*, jobject, jlong handle, jstring script,
- *     jstring path, jstring root): jint
+ * Java_me_lengyu_rbsh_engine_NativeBsh_nativeEval  (JNIEnv*, jobject, jlong handle, jstring script): jint
  * Java_me_lengyu_rbsh_engine_NativeBsh_nativeDestroy(JNIEnv*, jobject, jlong handle): void
  * Java_me_lengyu_rbsh_engine_NativeBsh_nativeLambdaCall(JNIEnv*, jobject,
  *     jlong handle, jlong lambdaId, jstring method, jobjectArray args): jobject
@@ -27,6 +27,7 @@ import java.util.concurrent.locks.ReentrantLock
  */
 internal object NativeBsh {
     private const val LIB_NAME = "rbsh"
+    private const val TAG = "rbsh"
 
     val loadError: String? = try {
         System.loadLibrary(LIB_NAME)
@@ -53,25 +54,54 @@ internal object NativeBsh {
     private fun onMainThread(): Boolean = Looper.myLooper() === Looper.getMainLooper()
 
     /**
-     * 仍存活的会话句柄。
+     * 存活的会话：公共 id → native 句柄（裸指针）。
+     *
+     * 会话句柄对外是**单调递增的 id**，不直接暴露 `Box::into_raw` 的指针地址：
+     * 销毁后分配器可能把同一地址分给新会话，旧回调带着旧句柄按「地址在表里」
+     * 判活会误判成存活，进而踩进新会话（状态污染）甚至 use-after-free。
+     * 销毁时条目整体移除，旧 id 永远查不到。
      *
      * 会话销毁后，脚本留下的引用（hook 回调、Handler 投递的 Runnable、各种监听器）
-     * 仍可能被触发。这些回调带着的是旧指针，直接进 nativeLambdaCall 会踩已释放的
-     * Session，进程没有任何 Java 异常可抓，表现为几秒后闪退。所有回调入口先查这里。
+     * 仍可能被触发。这些回调带着的是旧 id，所有回调入口先查这里，查不到一律按
+     * 空操作处理——native 侧解引用已释放 Session 没有任何 Java 异常可抓，
+     * 表现为几秒后闪退。
      */
-    private val liveSessions: MutableSet<Long> =
-        java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    private val sessionHandles = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
-    /** 创建会话并登记存活状态。 */
+    /** 反向映射：native 句柄（裸指针）→ 公共 id。 */
+    private val sessionIds = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    /** 下一个公共会话 id，从 1 开始（0 保留为「非法句柄」）。 */
+    private val nextSessionId = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * 句柄归一化为 native 句柄。入参可能是两种形态：
+     * - Kotlin 侧持有的公共 id（create 返回值）；
+     * - Rust 侧 `current_session` 回传的裸指针（生成子类实例、LambdaHandle、
+     *   ScriptHandle 里记的都是它）。
+     * 两种都必须能解析，否则所有 Java→脚本回调全部查无此会话。
+     */
+    private fun rawOf(handle: Long): Long? {
+        sessionHandles[handle]?.let { return it }
+        return if (sessionIds.containsKey(handle)) handle else null
+    }
+
+    /** 句柄归一化为公共 id（Java 侧会话簿记、hook 登记都用它）。 */
+    private fun sessionKey(handle: Long): Long = sessionIds[handle] ?: handle
+
+    /** 创建会话并登记存活状态，返回公共会话 id（失败返回 0）。 */
     fun create(host: BshHost): Long {
-        val handle = nativeCreate(host)
-        if (handle != 0L) liveSessions.add(handle)
-        return handle
+        val raw = nativeCreate(host)
+        if (raw == 0L) return 0L
+        val id = nextSessionId.incrementAndGet()
+        sessionHandles[id] = raw
+        sessionIds[raw] = id
+        return id
     }
 
     /** 句柄对应的会话是否仍然存活（已销毁的会话回调一律按空操作处理）。 */
     internal fun isSessionAlive(handle: Long): Boolean =
-        handle != 0L && liveSessions.contains(handle)
+        handle != 0L && rawOf(handle) != null
 
     /** 当前线程正在执行的脚本会话；0 表示不是脚本代码（例如模块自身的 hook 初始化）。 */
     private val currentSession = ThreadLocal<Long>()
@@ -172,59 +202,70 @@ internal object NativeBsh {
      */
     fun eval(handle: Long, script: String, path: String? = null, root: String? = null): Int =
         gate.locked {
-            if (!isSessionAlive(handle)) -1
+            val raw = rawOf(handle)
+            if (raw == null) -1
             else {
-                // 新一轮 eval 与 run_file 里的 clear_script_objects 对齐：
-                // 上一轮的脚本对象 id 已失效，代理缓存必须一并作废。
-                JavaBridge.clearScriptProxies()
-                asSession(handle) { nativeEval(handle, script, path, root) }
+                // 注册表已是会话级生命周期（随会话销毁整体回收），
+                // 旧 eval 注册的回调仍然有效，代理缓存不能按 eval 作废。
+                asSession(sessionKey(handle)) { nativeEval(raw, script, path, root) }
             }
         }
 
     /** 串行执行一次脚本 lambda 回调。 */
     fun lambdaCall(handle: Long, lambdaId: Long, method: String, args: Array<Any?>?): Any? =
         gate.locked {
-            if (!isSessionAlive(handle)) null
-            else asSession(handle) { nativeLambdaCall(handle, lambdaId, method, args) }
+            val raw = rawOf(handle) ?: return@locked null
+            asSession(sessionKey(handle)) { nativeLambdaCall(raw, lambdaId, method, args) }
         }
 
     /** 串行执行一次脚本对象回调。 */
     fun scriptCall(handle: Long, scriptId: Long, method: String, args: Array<Any?>?): Any? =
         gate.locked {
-            if (!isSessionAlive(handle)) null
-            else asSession(handle) { nativeScriptCall(handle, scriptId, method, args) }
+            val raw = rawOf(handle) ?: return@locked null
+            asSession(sessionKey(handle)) { nativeScriptCall(raw, scriptId, method, args) }
         }
 
-    /** 注入顶层变量：脚本里直接按名字读，等价于 BeanShell 的 `interpreter.set`。 */
+    /** 串行执行一次生成子类的方法回调。 */
+    fun subclassCall(
+        handle: Long,
+        token: Long,
+        method: String,
+        self: Any?,
+        args: Array<Any?>?
+    ): Any? = gate.locked {
+        val raw = rawOf(handle) ?: return@locked null
+        asSession(sessionKey(handle)) { nativeSubclassCall(raw, token, method, self, args) }
+    }
+
+    /** 注入顶层变量：脚本里直接按名字读，等价于 BeanShell 的 `interpreter.set`。
+     *  会话已销毁返回 -1（与 eval 的失败约定一致），绝不带着旧句柄进 native。 */
     fun setGlobal(handle: Long, name: String, value: Any?): Int =
-        gate.locked { nativeSetGlobal(handle, name, value) }
+        gate.locked {
+            val raw = rawOf(handle) ?: return@locked -1
+            nativeSetGlobal(raw, name, value)
+        }
 
-    /** 注入顶层函数：脚本里直接按名字调，等价于 BeanShell 的 `nameSpace.setMethod`。 */
+    /** 注入顶层函数：脚本里直接按名字调，等价于 BeanShell 的 `nameSpace.setMethod`。
+     *  会话已销毁返回 -1。 */
     fun defineFunction(handle: Long, name: String, receiver: Any, method: String): Int =
-        gate.locked { nativeDefineFunction(handle, name, receiver, method) }
+        gate.locked {
+            val raw = rawOf(handle) ?: return@locked -1
+            nativeDefineFunction(raw, name, receiver, method)
+        }
 
-    /** 顶层是否有同名函数（脚本函数或宿主注入的）。 */
+    /** 顶层是否有同名函数（脚本函数或宿主注入的）。会话已销毁返回 false。 */
     fun hasFunction(handle: Long, name: String): Boolean =
-        gate.locked { nativeHasFunction(handle, name) }
+        gate.locked {
+            val raw = rawOf(handle) ?: return@locked false
+            nativeHasFunction(raw, name)
+        }
 
     /** 串行执行一次按名字的顶层函数回调。 */
     fun callFunction(handle: Long, name: String, args: Array<Any?>?): Any? =
         gate.locked {
-            if (!isSessionAlive(handle)) null
-            else asSession(handle) { nativeCallFunction(handle, name, args) }
+            val raw = rawOf(handle) ?: return@locked null
+            asSession(sessionKey(handle)) { nativeCallFunction(raw, name, args) }
         }
-
-    /**
-     * 串行销毁会话：等正在执行的那次 eval 退出后再释放，
-     * 否则原生侧会话被回收，仍在运行的脚本会踩空指针。
-     */
-    fun destroy(handle: Long) = gate.locked {
-        // 先摘牌再释放：摘牌之后任何回调都进不了原生侧，不会踩到已释放的会话
-        liveSessions.remove(handle)
-        // 脚本自己注册的 hook 挂在宿主方法上，必须随会话一起撤掉
-        releaseSessionHooks(handle)
-        nativeDestroy(handle)
-    }
 
     /**
      * 完全让出闸门（含重入层数），返回之后恢复需要的次数。
@@ -232,23 +273,32 @@ internal object NativeBsh {
      * 给 `JavaBridge` 的两处「等待别的线程执行脚本」用：
      * `ui(...)` 等主线程跑完动作，以及 `Thread.sleep` 这类阻塞调用等外部事件；
      * 若调用方仍握着闸门，被等的脚本回调就进不来，两边互等到超时。
+     *
+     * 解锁前必须先 [nativeSuspend] 把本线程的调用帧（作用域栈、`this` 栈、
+     * 类栈）从会话里摘走：解锁之后别的线程随时会进入同一会话，
+     * 若两边的帧留在同一个 `scopes` 里交错 push/pop，
+     * 恢复后局部变量会「消失」并报未定义变量。
      */
     fun releaseGate(): Int {
         if (!gate.isHeldByCurrentThread) return 0
         val hold = gate.holdCount
-        // 让出闸门期间本线程不再执行解释器代码，先把调用帧摘出会话；
-        // 否则别的线程会把自己的帧压在同一份 scopes 上，恢复后局部变量就「消失」了。
         if (!nativeSuspend()) {
             // 帧没摘干净就解锁，别的线程进入同一会话后两边帧会交错，
-            // 恢复后局部变量「消失」并报未定义变量。宁可这次不让出闸门。
-            android.util.Log.e("rbsh", "nativeSuspend failed: gate stays locked")
+            // 恢复后局部变量「消失」并报未定义变量（缺陷 #1 的原症状）。
+            // 宁可本次不让出闸门（等的一方会走到超时），也不进入半挂起状态。
+            Log.e(TAG, "nativeSuspend failed: call frames not taken, gate stays locked")
             return 0
         }
         repeat(hold) { gate.unlock() }
         return hold
     }
 
-    /** 恢复 [releaseGate] 让出的层数，并把挂起时摘走的调用帧接回会话。 */
+    /**
+     * 恢复 [releaseGate] 让出的层数；拿到闸门后把挂起时摘走的帧接回来。
+     *
+     * 只有 `hold > 0`（即 [releaseGate] 里 `nativeSuspend` 成功）才会走到 [nativeResume]，
+     * 失败的那次调用原地返回 0，两侧保持一致。
+     */
     fun reacquireGate(hold: Int) {
         if (hold == 0) return
         repeat(hold) { reenterGate() }
@@ -295,9 +345,42 @@ internal object NativeBsh {
     }
 
     /** 已经持有闸门时的 lambda 回调（不再重复加锁）。 */
-    fun lambdaCallEntered(handle: Long, lambdaId: Long, method: String, args: Array<Any?>?): Any? =
-        if (!isSessionAlive(handle)) null
-        else asSession(handle) { nativeLambdaCall(handle, lambdaId, method, args) }
+    fun lambdaCallEntered(handle: Long, lambdaId: Long, method: String, args: Array<Any?>?): Any? {
+        val raw = rawOf(handle) ?: return null
+        return asSession(sessionKey(handle)) { nativeLambdaCall(raw, lambdaId, method, args) }
+    }
+
+    /** 已经持有闸门时的生成子类回调（不再重复加锁）。 */
+    fun subclassCallEntered(
+        handle: Long,
+        token: Long,
+        method: String,
+        self: Any?,
+        args: Array<Any?>?
+    ): Any? {
+        val raw = rawOf(handle) ?: return null
+        return asSession(sessionKey(handle)) { nativeSubclassCall(raw, token, method, self, args) }
+    }
+
+    /**
+     * 销毁会话，必须经闸门。
+     *
+     * [setGlobal] / [defineFunction] / [hasFunction] 等入口是在调用方线程直接进 native 访问
+     * `Session` 的，销毁若绕过闸门，就会和仍在进行中的调用撞车（use-after-free）。
+     */
+    fun destroy(handle: Long) {
+        if (handle == 0L) return
+        gate.locked {
+            // 先摘牌再释放：摘牌之后任何回调都进不了原生侧，不会踩到已释放的会话
+            val raw = sessionHandles.remove(handle) ?: return@locked
+            sessionIds.remove(raw)
+            // 脚本自己注册的 hook 挂在宿主方法上，必须随会话一起撤掉
+            releaseSessionHooks(handle)
+            nativeDestroy(raw)
+            // 生成子类缓存按有界 LRU 自行淘汰，这里不再整体清空：插件「重跑」时
+            // 父类仍来自宿主/引擎 loader，缓存键不变，可直接复用上一轮生成的子类。
+        }
+    }
 
     private inline fun <T> ReentrantLock.locked(block: () -> T): T {
         acquireGate()
@@ -330,6 +413,15 @@ internal object NativeBsh {
         args: Array<Any?>?
     ): Any?
 
+    /** 生成子类的方法回调：按 token 找回脚本闭包。 */
+    external fun nativeSubclassCall(
+        handle: Long,
+        token: Long,
+        method: String,
+        self: Any?,
+        args: Array<Any?>?
+    ): Any?
+
     external fun nativeSetGlobal(handle: Long, name: String, value: Any?): Int
 
     external fun nativeDefineFunction(
@@ -344,14 +436,17 @@ internal object NativeBsh {
     external fun nativeCallFunction(handle: Long, name: String, args: Array<Any?>?): Any?
 
     /**
-     * 让出闸门前摘走当前线程的调用帧（必须仍在闸门内调用）。
+     * 把本线程的调用帧从会话里摘出来，由 [releaseGate] 在解锁前调用。
      *
-     * 返回 false 表示 native 侧摘帧时 panic，调用方必须保持闸门不放行，
-     * 并且不能再调 [nativeResume]。
+     * 与 [nativeResume] 在同一线程成对出现；Rust 侧按线程栈配对，
+     * 支持同一线程多层挂起（嵌套的 `ui(...)` / 阻塞调用）。
+     *
+     * 返回 `false` 表示 native 侧摘帧时 panic（帧可能只摘了一半），
+     * 调用方必须据此保持闸门不放行，并且**不能**再调 [nativeResume]。
      */
     external fun nativeSuspend(): Boolean
 
-    /** 抢回闸门后接回当前线程的调用帧。 */
+    /** 把 [nativeSuspend] 摘走的调用帧接回会话，由 [reacquireGate] 在加锁后调用。 */
     external fun nativeResume()
 }
 
@@ -402,6 +497,6 @@ internal object RbshPerf {
         val now = System.nanoTime()
         val prev = lastAt.put(key, now) ?: 0L
         if (prev != 0L && now - prev < 1_000_000_000L) return
-        android.util.Log.w(TAG, message)
+        Log.w(TAG, message)
     }
 }
