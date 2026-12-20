@@ -35,7 +35,7 @@ class BshEngine private constructor(initialHandle: Long) : Closeable {
     private val handle = AtomicLong(initialHandle)
 
     /**
-     * 复用一条大栈工作线程：每次 eval 都新建 16MB 栈线程在反复求值时开销明显。
+     * 复用一条大栈工作线程：每次 eval 都新建 16MB 栈线程在交互式 REPL 里开销明显。
      * 设为 daemon，避免进程退出时被它挂住。
      */
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { r ->
@@ -50,9 +50,6 @@ class BshEngine private constructor(initialHandle: Long) : Closeable {
      *
      * 脚本递归受解释器 MAX_DEPTH 限制（500 层），每层在原生栈上占用较多空间，
      * 协程默认线程栈（约 1MB）不足以支撑，故放到独立的大栈线程执行。
-     *
-     * [path] 是当前脚本文件路径、[root] 是脚本根目录：脚本声明 `package a.b;`
-     * 时按 `<root>/a/b/Xxx.java` 布局解析并可按需加载同包类型。
      */
     fun eval(script: String): Int = eval(script, null, null)
 
@@ -180,6 +177,8 @@ class BshEngine private constructor(initialHandle: Long) : Closeable {
         @JvmStatic
         fun create(host: BshHost): BshEngine? {
             if (!NativeBsh.isLoaded) return null
+            // 必须走 NativeBsh.create：会话要登记到 sessionHandles，
+            // 销毁后残留回调才能被识别成空操作，而不是踩已释放的 Session。
             val handle = NativeBsh.create(host)
             return if (handle == 0L) null else BshEngine(handle)
         }

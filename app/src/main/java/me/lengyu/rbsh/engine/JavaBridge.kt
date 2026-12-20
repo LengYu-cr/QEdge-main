@@ -169,6 +169,7 @@ internal object JavaBridge {
     private const val TAG_OTHER = 10
     private const val TAG_BYTE = 11
     private const val TAG_SHORT = 12
+    private const val TAG_LAMBDA = 13
 
     @JvmStatic
     fun newInstance(className: String, args: Array<Any?>): Any {
@@ -341,6 +342,136 @@ internal object JavaBridge {
         return field.get(target)
     }
 
+    // ---------------------------------------------------------------- 句柄表
+    //
+    // Rust 侧脚本持有的 Java 对象不再逐个建全局引用，而是登记到按会话的句柄表：
+    // 每个对象占一个槽位，Rust 只记（会话, 槽位），用到时从表里读（局部引用）。
+    // 表按固定大小的块分配，块数组一经创建不再替换，Rust 可以按块缓存表引用。
+
+    /** 每块的槽位数，必须是 2 的幂（Rust 侧用移位算块号和块内下标）。 */
+    private const val HANDLE_CHUNK = 1024
+
+    /** 弱化的槽位：只弱持有对象；`ref` 为 null 表示对象已被回收（槽位仍占着，直到 Rust 归还）。 */
+    private class WeakSlot(val id: Long, var ref: WeakReference<Any?>?)
+
+    /** 按会话的句柄表：`chunks` 的块数组不替换，`free` 是空闲槽位栈。 */
+    private class HandleTable {
+        val chunks = ArrayList<Array<Any?>>()
+        /** 已分配过的槽位区间是 [0, high)。 */
+        var high = 0
+        var free = IntArray(64)
+        var freeN = 0
+        /** 弱化过的槽位下标；可能含已复用的陈旧项，扫描时顺带剔除。 */
+        val weakSlots = ArrayList<Int>()
+
+        fun alloc(obj: Any?): Int {
+            val i = if (freeN > 0) free[--freeN] else {
+                if (high == chunks.size * HANDLE_CHUNK) chunks.add(arrayOfNulls(HANDLE_CHUNK))
+                val n = high
+                high += 1
+                n
+            }
+            chunks[i / HANDLE_CHUNK][i % HANDLE_CHUNK] = obj
+            return i
+        }
+
+        fun release(i: Int) {
+            chunks[i / HANDLE_CHUNK][i % HANDLE_CHUNK] = null
+            if (freeN == free.size) free = free.copyOf(free.size * 2)
+            free[freeN++] = i
+        }
+
+        /** 第 `i` 个槽位的对象：强持有的直接返回，弱化的看引用是否还在，已回收返回 null。 */
+        fun get(i: Int): Any? {
+            val v = chunks[i / HANDLE_CHUNK][i % HANDLE_CHUNK]
+            return if (v is WeakSlot) v.ref?.get() else v
+        }
+    }
+
+    private val handleTables = java.util.concurrent.ConcurrentHashMap<Long, HandleTable>()
+
+    /** 句柄表已销毁的会话。之后的分配一律拒绝：再建一张新表也没有人负责清。 */
+    private val destroyedSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
+    /** 登记一个对象，返回槽位；会话已销毁返回 -1。 */
+    @JvmStatic
+    fun handleAlloc(session: Long, obj: Any?): Int {
+        if (session in destroyedSessions) return -1
+        val t = handleTables.getOrPut(session) { HandleTable() }
+        // 与 handleDestroy 竞争时可能刚建出一张没人清的表：撤掉并拒绝。
+        if (session in destroyedSessions) {
+            handleTables.remove(session)
+            return -1
+        }
+        return t.alloc(obj)
+    }
+
+    /** 归还槽位；会话表已销毁时忽略。 */
+    @JvmStatic
+    fun handleRelease(session: Long, slot: Int) {
+        handleTables[session]?.release(slot)
+    }
+
+    /** 取第 `n` 块的数组；会话或块不存在时返回 null。 */
+    @JvmStatic
+    fun handleChunk(session: Long, n: Int): Any? =
+        handleTables[session]?.chunks?.getOrNull(n)
+
+    /** 把槽位改成弱持有；槽位已被弱化或已空时什么也不做。 */
+    @JvmStatic
+    fun handleWeaken(session: Long, slot: Int, id: Long) {
+        val t = handleTables[session] ?: return
+        val v = t.chunks.getOrNull(slot / HANDLE_CHUNK)?.get(slot % HANDLE_CHUNK) ?: return
+        if (v is WeakSlot) return
+        t.chunks[slot / HANDLE_CHUNK][slot % HANDLE_CHUNK] = WeakSlot(id, WeakReference(v))
+        t.weakSlots.add(slot)
+    }
+
+    /** 弱化槽位的对象；Java 仍持有就返回它，已被回收返回 null。 */
+    @JvmStatic
+    fun handleGet(session: Long, slot: Int): Any? =
+        handleTables[session]?.get(slot)
+
+    /** 弱化槽位被回收后 Rust 重建了代理：改回强持有。 */
+    @JvmStatic
+    fun handleSet(session: Long, slot: Int, obj: Any?) {
+        val t = handleTables[session] ?: return
+        t.chunks.getOrNull(slot / HANDLE_CHUNK)?.set(slot % HANDLE_CHUNK, obj)
+    }
+
+    /**
+     * 收割已回收的弱化槽位：记下「已清」、从弱位表移除，返回 (lambda id, 槽位) 对。
+     * 槽位本身不释放，等 Rust 归还，避免 Rust 仍持有的下标被别的对象复用。
+     */
+    @JvmStatic
+    fun handleCollectWeak(session: Long): LongArray {
+        val t = handleTables[session] ?: return LongArray(0)
+        val out = ArrayList<Long>()
+        var w = 0
+        for (i in t.weakSlots) {
+            val v = t.chunks.getOrNull(i / HANDLE_CHUNK)?.get(i % HANDLE_CHUNK)
+            if (v !is WeakSlot) continue  // 槽位已复用
+            if (v.ref?.get() == null) {
+                v.ref = null
+                out.add(v.id)
+                out.add(i.toLong())
+            } else {
+                t.weakSlots[w++] = i
+            }
+        }
+        while (t.weakSlots.size > w) t.weakSlots.removeAt(t.weakSlots.size - 1)
+        val arr = LongArray(out.size)
+        for (k in out.indices) arr[k] = out[k]
+        return arr
+    }
+
+    /** 会话销毁：清空所有槽位后丢弃表。 */
+    @JvmStatic
+    fun handleDestroy(session: Long) {
+        destroyedSessions.add(session)
+        handleTables.remove(session)?.chunks?.forEach { a -> java.util.Arrays.fill(a, null) }
+    }
+
     @JvmStatic
     fun toStringValue(value: Any?): String = value?.toString() ?: "null"
 
@@ -363,7 +494,9 @@ internal object JavaBridge {
      * Rust 只做一次静态调用。
      */
     @JvmStatic
-    fun typeTag(value: Any?): Int {
+    fun typeTag(value: Any?): Int = tagOf(value)
+
+    private fun tagOf(value: Any?): Int {
         if (value == null) return TAG_NULL
         if (value.javaClass.isArray) return TAG_ARRAY
         return when (value) {
@@ -377,9 +510,56 @@ internal object JavaBridge {
             is Boolean -> TAG_BOOLEAN
             is Char -> TAG_CHAR
             is ScriptHandle -> TAG_SCRIPT
+            // lambda / 方法引用标记对象回到脚本时要还原成原闭包，不能当普通 Java 对象
+            is LambdaHandle -> TAG_LAMBDA
             else -> TAG_OTHER
         }
     }
+
+    /** 每个线程一个，Rust 取走 tag 和 value 之后内容即失效。 */
+    private val retHolder = ThreadLocal<RetHolder>()
+
+    /** 把返回值连同分类标签交给 Rust，省掉 Rust 再调一次 `typeTag` 的 JNI 往返。 */
+    private fun ret(value: Any?): RetHolder {
+        val h = retHolder.get() ?: RetHolder().also { retHolder.set(it) }
+        h.tag = tagOf(value)
+        h.value = value
+        return h
+    }
+
+    @JvmStatic
+    fun invokeRet(target: Any, name: String, args: Array<Any?>): RetHolder = ret(invoke(target, name, args))
+
+    @JvmStatic
+    fun superInvokeRet(self: Any, superName: String, name: String, args: Array<Any?>): RetHolder =
+        ret(superInvoke(self, superName, name, args))
+
+    /**
+     * `super.m()`：脚本类继承 Java 类时，按父类的方法做非虚调用，不经过子类的重写。
+     * 普通反射的 `Method.invoke` 是虚调用，会再次回到脚本重写的方法上。
+     */
+    private fun superInvoke(self: Any, superName: String, name: String, args: Array<Any?>): Any? {
+        val cls = resolveClass(superName) ?: throw IllegalArgumentException("class not found: $superName")
+        val c = findMethod(cls, name, args)
+            ?: throw IllegalArgumentException(methodNotFound(superName, name, args))
+        val m = c.method
+        val handle = trustedLookup(m.declaringClass).unreflectSpecial(m, m.declaringClass).bindTo(self)
+        val real = prepareArgs(c.types, c.varargs, args)
+        return handle.invokeWithArguments(*real)
+    }
+
+    @JvmStatic
+    fun callStaticRet(className: String, name: String, args: Array<Any?>): RetHolder =
+        ret(callStatic(className, name, args))
+
+    @JvmStatic
+    fun newInstanceRet(className: String, args: Array<Any?>): RetHolder = ret(newInstance(className, args))
+
+    @JvmStatic
+    fun getFieldRet(target: Any, name: String): RetHolder = ret(getField(target, name))
+
+    @JvmStatic
+    fun getStaticFieldRet(className: String, name: String): RetHolder = ret(getStaticField(className, name))
 
     @JvmStatic
     fun isInstance(value: Any?, className: String): Boolean {
@@ -484,10 +664,9 @@ internal object JavaBridge {
                 isDefaultMethod(method) -> defaultOrScript(p, method, real) {
                     coerce(NativeBsh.scriptCall(session, id, method.name, real), method.returnType)
                 }
-                else -> coerce(
-                    NativeBsh.scriptCall(session, id, method.name, real),
-                    method.returnType
-                )
+                else -> topLevelCallback(method) {
+                    coerce(NativeBsh.scriptCall(session, id, method.name, real), method.returnType)
+                }
             }
         }
         perClass[type] = proxy
@@ -520,9 +699,12 @@ internal object JavaBridge {
      * （对应 bsh 的 `BshLambda.isAssignable`）。Object 的三个方法不计入。
      */
     @JvmStatic
-    fun functionalArity(className: String): Int {
-        val cls = resolveClass(className) ?: return -1
-        if (!cls.isInterface) return -1
+    fun functionalArity(className: String): Int = samOf(className)?.second ?: -1
+
+    /** 函数式接口 SAM 的 `(方法名, 形参个数)`；不是函数式接口返回 null。 */
+    private fun samOf(className: String): Pair<String, Int>? {
+        val cls = resolveClass(className) ?: return null
+        if (!cls.isInterface) return null
         val sigs = HashMap<String, Int>()
         for (m in cls.methods) {
             if (!java.lang.reflect.Modifier.isAbstract(m.modifiers)) continue
@@ -532,9 +714,30 @@ internal object JavaBridge {
             }
             sigs[m.name] = m.parameterTypes.size
         }
-        if (sigs.size != 1) return -1
-        return sigs.values.first()
+        if (sigs.size != 1) return null
+        return sigs.entries.first().let { it.key to it.value }
     }
+
+    /** 脚本里没有声明类型时，按方法名和参数个数猜测 lambda 要适配的常见函数式接口。 */
+    private val KNOWN_SAM_INTERFACES = listOf(
+        "java.lang.Runnable", "java.util.concurrent.Callable", "java.util.Comparator",
+        "java.util.function.Supplier", "java.util.function.IntSupplier",
+        "java.util.function.LongSupplier", "java.util.function.DoubleSupplier",
+        "java.util.function.Consumer", "java.util.function.IntConsumer",
+        "java.util.function.BiConsumer",
+        "java.util.function.Function", "java.util.function.IntFunction",
+        "java.util.function.UnaryOperator", "java.util.function.BiFunction",
+        "java.util.function.BinaryOperator",
+        "java.util.function.IntUnaryOperator", "java.util.function.IntBinaryOperator",
+        "java.util.function.Predicate", "java.util.function.IntPredicate",
+        "java.util.function.BiPredicate",
+        "java.util.function.ToIntFunction", "java.util.function.ToIntBiFunction",
+    )
+
+    /** 在 [KNOWN_SAM_INTERFACES] 里找 SAM 方法名和形参个数都匹配的接口；找不到返回 null。 */
+    @JvmStatic
+    fun samInterfaceFor(methodName: String, arity: Int): String? =
+        KNOWN_SAM_INTERFACES.firstOrNull { samOf(it) == (methodName to arity) }
 
     /** 类是否是 final（final 类不能作为匿名类的父类）。 */
     @JvmStatic
@@ -750,7 +953,15 @@ internal object JavaBridge {
             scheduleSubclass(session, token, name, self, real, 0)
             return null
         }
-        return NativeBsh.subclassCall(session, token, name, self, real)
+        return topLevelCallback(null) {
+            try {
+                NativeBsh.subclassCall(session, token, name, self, real)
+            } catch (t: Throwable) {
+                if (NativeBsh.insideScript()) throw t
+                reportCallbackError(t)
+                returnTypeOf(self, name, real.size)?.let { defaultValue(it) }
+            }
+        }
     }
 
     private fun scheduleSubclass(
@@ -786,6 +997,31 @@ internal object JavaBridge {
     }
 
     /**
+     * 非 UI 线程上的顶层回调（`new Thread(r).start()` 的 run、定时器、线程池任务）：
+     * 调用链上没有任何脚本代码能接住异常，抛出去就是该线程的未捕获异常，直接杀进程。
+     * 这里与主线程回调同样处理：只记录日志，并返回 [method] 返回类型的默认值
+     * （引用类型为 null）。脚本错误本身已由 native 侧回报宿主 `onError`，不会丢信息。
+     *
+     * 处在脚本调用链上的回调（如 `list.sort(cmp)` 触发的 `compare`）照常抛出，
+     * 交给脚本自己的 `try/catch`。
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> topLevelCallback(method: Method?, block: () -> T): T {
+        if (NativeBsh.insideScript()) return block()
+        return try {
+            block()
+        } catch (t: Throwable) {
+            reportCallbackError(t)
+            (method?.let { defaultValue(it.returnType) }) as T
+        }
+    }
+
+    /** 生成子类的方法没有现成的 `Method`，按名字和实参个数到实例的类里找，只为取返回类型。 */
+    private fun returnTypeOf(self: Any?, name: String, argc: Int): Class<*>? =
+        self?.javaClass?.methods?.firstOrNull { it.name == name && it.parameterCount == argc }
+            ?.returnType
+
+    /**
      * 代理方法的具体执行。
      *
      * 主线程上的回调（`runOnUiThread` 投递的 Runnable、点击事件）若直接等闸门，
@@ -817,7 +1053,7 @@ internal object JavaBridge {
             RbshPerf.log("callback-timeout", "${method.declaringClass.name}.${method.name}")
             return defaultValue(method.returnType)
         }
-        return NativeBsh.lambdaCall(handle.session, handle.id, method.name, args)
+        return topLevelCallback(method) { NativeBsh.lambdaCall(handle.session, handle.id, method.name, args) }
     }
 
     /** 主线程等脚本回调的闸门预算（毫秒）：超时即返回默认值，不拖住 UI。 */
@@ -1126,8 +1362,10 @@ internal object JavaBridge {
     }
 
     private fun scoreArgType(param: Class<*>, arg: String): Int {
-        if (arg.isEmpty()) return 0
-        val a = resolveType(arg) ?: return 0
+        // 实参类型未知或为 null：null 配给不了基本类型形参，排在引用形参之后。
+        // 不直接排除，没有别的候选时仍交给后续的赋值检查报错。
+        if (arg.isEmpty()) return if (param.isPrimitive) -1 else 0
+        val a = resolveType(arg) ?: return if (param.isPrimitive) -1 else 0
         if (param == a) return 6
         val p = box(param)
         if (p.isAssignableFrom(box(a))) return 4
@@ -1151,9 +1389,7 @@ internal object JavaBridge {
             if (hold != 0) NativeBsh.reacquireGate(hold)
             if (c.hasArrayParam) syncArraysBack(c.types, args, real)
         }
-    }
-
-    /** 会让调用线程挂起的 Java 方法；其余方法执行期间一直握着会话闸门。 */
+    }    /** 会让调用线程挂起的 Java 方法；其余方法执行期间一直握着会话闸门。 */
     private val BLOCKING_METHODS = setOf(
         "java.lang.Thread.sleep",
         "java.lang.Thread.join",
@@ -1204,10 +1440,18 @@ internal object JavaBridge {
         for (i in types.indices) {
             if (!types[i].isArray) continue
             val src = real.getOrNull(i) ?: continue
-            val dst = args.getOrNull(i) as? Array<Any?> ?: continue
-            if (dst === src) continue
-            val len = minOf(java.lang.reflect.Array.getLength(src), dst.size)
-            for (j in 0 until len) dst[j] = java.lang.reflect.Array.get(src, j)
+            val dst = args.getOrNull(i) ?: continue
+            // 不转成 Array<Any?>：Java 基本类型数组（byte[] 等）也会走到这里，用反射统一读写
+            if (dst === src || !dst.javaClass.isArray) continue
+            val len = minOf(
+                java.lang.reflect.Array.getLength(src),
+                java.lang.reflect.Array.getLength(dst)
+            )
+            runCatching {
+                for (j in 0 until len) {
+                    java.lang.reflect.Array.set(dst, j, java.lang.reflect.Array.get(src, j))
+                }
+            }
         }
     }
 
@@ -1835,4 +2079,10 @@ internal object JavaBridge {
         repeat(dims) { cls = java.lang.reflect.Array.newInstance(cls, 0).javaClass }
         return cls
     }
+}
+
+/** `JavaBridge` 的返回值容器：Rust 直接读这两个字段，不必再调 `typeTag`。 */
+class RetHolder {
+    @JvmField var tag: Int = 0
+    @JvmField var value: Any? = null
 }

@@ -1,15 +1,20 @@
 package me.lengyu.rbsh.engine
 
+import android.util.Log
 import com.android.dx.DexMaker
 import com.android.dx.Local
 import com.android.dx.TypeId
+import dalvik.system.DexClassLoader
 import dalvik.system.InMemoryDexClassLoader
+import java.io.File
+import java.io.FileOutputStream
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import me.lengyu.qedge.utils.HostInfo
 
 /**
  * 生成类的静态入口：父类回调经 dex 硬编码的 `invokestatic` 到这里。
@@ -236,11 +241,49 @@ internal object SubclassGen {
         // 所以串成一条链。宿主 loader 未安装时退化成单个引擎 loader。
         val appLoader = SubclassGen::class.java.classLoader
             ?: throw IllegalStateException("SubclassGen has no classloader")
-        val loader = InMemoryDexClassLoader(
-            ByteBuffer.wrap(dex),
-            chainOf(appLoader, JavaBridge.hostClassLoader())
-        )
+        val parent = chainOf(appLoader, JavaBridge.hostClassLoader())
+        val dexFile = writeDex(dex, name.substringAfterLast('.'))
+        val loader = if (dexFile != null) {
+            DexClassLoader(dexFile.absolutePath, null, null, parent)
+        } else {
+            // 宿主私有目录不可用时功能优先，退回内存加载。
+            InMemoryDexClassLoader(ByteBuffer.wrap(dex), parent)
+        }
         return Class.forName(name, true, loader)
+    }
+
+    /**
+     * 把生成的 dex 落到宿主私有目录，供 [DexClassLoader] 按文件加载。
+     *
+     * 不直接用 [InMemoryDexClassLoader]：它会在进程 maps 里留下 `anon:dalvik-DEX` 匿名映射，
+     * 按文件加载则只出现宿主自己的路径。
+     *
+     * 写入经临时文件加原子重命名：[clearCaches] 之后同一个键会重新生成，
+     * 就地覆盖仍被旧 loader 映射的文件会触发 SIGBUS。目录不可用时返回 null。
+     */
+    private fun writeDex(dex: ByteArray, simpleName: String): File? {
+        val dir = HostInfo.getHostContext()?.codeCacheDir ?: return null
+        val dst = File(dir, "$simpleName.dex")
+        val tmp = File(dir, "$simpleName.${android.os.Process.myPid()}.tmp")
+        try {
+            dir.mkdirs()
+            FileOutputStream(tmp).use { it.write(dex) }
+            // 系统不允许动态加载可写的 dex（宿主 targetSdk 34 起），只读必须在 rename 之前设好
+            if (!tmp.setReadOnly()) {
+                Log.w("SubclassGen", "chmod ${dst.name} failed, fallback to in-memory dex")
+                return null
+            }
+            if (tmp.renameTo(dst)) return dst
+            // 旧的只读同名文件没被替换掉时，删除后重试
+            if ((dst.delete() || !dst.exists()) && tmp.renameTo(dst)) return dst
+            Log.w("SubclassGen", "rename ${dst.name} failed, fallback to in-memory dex")
+            return null
+        } catch (e: Exception) {
+            Log.w("SubclassGen", "write ${dst.name} failed, fallback to in-memory dex: $e")
+            return null
+        } finally {
+            tmp.delete()
+        }
     }
 
     /**
@@ -381,14 +424,14 @@ internal object SubclassGen {
 
     /** 基本类型对应的包装类，供 `valueOf` 装箱。 */
     private fun wrapperOf(primitive: Class<*>): Class<*> = when (primitive) {
-        java.lang.Boolean.TYPE -> Boolean::class.javaObjectType
-        java.lang.Byte.TYPE -> Byte::class.javaObjectType
-        java.lang.Character.TYPE -> Char::class.javaObjectType
-        java.lang.Short.TYPE -> Short::class.javaObjectType
-        java.lang.Integer.TYPE -> Int::class.javaObjectType
-        java.lang.Long.TYPE -> Long::class.javaObjectType
-        java.lang.Float.TYPE -> Float::class.javaObjectType
-        java.lang.Double.TYPE -> Double::class.javaObjectType
+        java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
+        java.lang.Byte.TYPE -> java.lang.Byte::class.java
+        java.lang.Character.TYPE -> java.lang.Character::class.java
+        java.lang.Short.TYPE -> java.lang.Short::class.java
+        java.lang.Integer.TYPE -> java.lang.Integer::class.java
+        java.lang.Long.TYPE -> java.lang.Long::class.java
+        java.lang.Float.TYPE -> java.lang.Float::class.java
+        java.lang.Double.TYPE -> java.lang.Double::class.java
         else -> throw IllegalArgumentException("not a primitive: ${primitive.name}")
     }
 

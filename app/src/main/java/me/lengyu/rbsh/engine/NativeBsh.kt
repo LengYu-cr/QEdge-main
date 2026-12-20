@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
+import me.lengyu.qedge.utils.dexkit.DexKitManager
 
 /**
  * JNI 入口，库名 librbsh.so（后续由 rust2so 构建）。
@@ -13,7 +14,7 @@ import java.util.concurrent.locks.ReentrantLock
  * Rust 侧需要实现以下实例方法（Kotlin object 会生成 INSTANCE 单例）：
  *
  * ```
- * Java_me_lengyu_rbsh_engine_NativeBsh_nativeCreate(JNIEnv*, jobject, jobject host): jlong
+ * Java_me_lengyu_rbsh_engine_NativeBsh_nativeCreate(JNIEnv*, jobject, jobject host, jlong key): jlong
  * Java_me_lengyu_rbsh_engine_NativeBsh_nativeEval  (JNIEnv*, jobject, jlong handle, jstring script): jint
  * Java_me_lengyu_rbsh_engine_NativeBsh_nativeDestroy(JNIEnv*, jobject, jlong handle): void
  * Java_me_lengyu_rbsh_engine_NativeBsh_nativeLambdaCall(JNIEnv*, jobject,
@@ -30,7 +31,8 @@ internal object NativeBsh {
     private const val TAG = "rbsh"
 
     val loadError: String? = try {
-        System.loadLibrary(LIB_NAME)
+        // 优先复制到宿主私有目录后加载（进程 maps 中不出现模块包路径），不可用时退回按库名加载
+        if (!DexKitManager.loadFromHostPrivateDir(LIB_NAME)) System.loadLibrary(LIB_NAME)
         null
     } catch (t: Throwable) {
         t.message ?: t.javaClass.simpleName
@@ -38,6 +40,13 @@ internal object NativeBsh {
 
     val isLoaded: Boolean
         get() = loadError == null
+
+    /**
+     * 是否在每次 eval 结束后写一条 `[timing]` 日志到 logcat（error 级别）。
+     * 默认关闭；排查加载耗时问题时由宿主打开。
+     */
+    @JvmField
+    var timingLog: Boolean = false
 
     /**
      * 会话闸门：解释器状态（作用域栈、类表、全局变量）只允许一个线程进入。
@@ -68,34 +77,24 @@ internal object NativeBsh {
      */
     private val sessionHandles = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
-    /** 反向映射：native 句柄（裸指针）→ 公共 id。 */
-    private val sessionIds = java.util.concurrent.ConcurrentHashMap<Long, Long>()
-
     /** 下一个公共会话 id，从 1 开始（0 保留为「非法句柄」）。 */
     private val nextSessionId = java.util.concurrent.atomic.AtomicLong(0L)
 
     /**
-     * 句柄归一化为 native 句柄。入参可能是两种形态：
-     * - Kotlin 侧持有的公共 id（create 返回值）；
-     * - Rust 侧 `current_session` 回传的裸指针（生成子类实例、LambdaHandle、
-     *   ScriptHandle 里记的都是它）。
-     * 两种都必须能解析，否则所有 Java→脚本回调全部查无此会话。
+     * 句柄归一化为 native 句柄。入参只会是公共 id：Kotlin 侧持有的是 [create] 的返回值，
+     * Rust 侧生成子类实例、LambdaHandle、ScriptHandle 时记下的也是同一个 id
+     * （`nativeCreate` 把它交给会话，`current_session` 回传）。裸地址从不离开原生侧，
+     * 所以地址复用不可能让旧回调解析到新会话。
      */
-    private fun rawOf(handle: Long): Long? {
-        sessionHandles[handle]?.let { return it }
-        return if (sessionIds.containsKey(handle)) handle else null
-    }
-
-    /** 句柄归一化为公共 id（Java 侧会话簿记、hook 登记都用它）。 */
-    private fun sessionKey(handle: Long): Long = sessionIds[handle] ?: handle
+    private fun rawOf(handle: Long): Long? = sessionHandles[handle]
 
     /** 创建会话并登记存活状态，返回公共会话 id（失败返回 0）。 */
     fun create(host: BshHost): Long {
-        val raw = nativeCreate(host)
-        if (raw == 0L) return 0L
+        // id 先于会话生成并交给原生侧：句柄表、lambda / 脚本回调标记都用它做键。
         val id = nextSessionId.incrementAndGet()
+        val raw = nativeCreate(host, id)
+        if (raw == 0L) return 0L
         sessionHandles[id] = raw
-        sessionIds[raw] = id
         return id
     }
 
@@ -132,6 +131,9 @@ internal object NativeBsh {
             }
         }
     }
+
+    /** 当前线程是否处在脚本调用链上（eval，或脚本经 Java 再次发起的回调）。 */
+    fun insideScript(): Boolean = (currentSession.get() ?: 0L) != 0L
 
     /** 脚本入口统一标记当前会话，供 [registerSessionHook] 判断归属。 */
     private inline fun <T> asSession(handle: Long, block: () -> T): T {
@@ -207,7 +209,7 @@ internal object NativeBsh {
             else {
                 // 注册表已是会话级生命周期（随会话销毁整体回收），
                 // 旧 eval 注册的回调仍然有效，代理缓存不能按 eval 作废。
-                asSession(sessionKey(handle)) { nativeEval(raw, script, path, root) }
+                asSession(handle) { nativeEval(raw, script, path, root) }
             }
         }
 
@@ -215,14 +217,14 @@ internal object NativeBsh {
     fun lambdaCall(handle: Long, lambdaId: Long, method: String, args: Array<Any?>?): Any? =
         gate.locked {
             val raw = rawOf(handle) ?: return@locked null
-            asSession(sessionKey(handle)) { nativeLambdaCall(raw, lambdaId, method, args) }
+            asSession(handle) { nativeLambdaCall(raw, lambdaId, method, args) }
         }
 
     /** 串行执行一次脚本对象回调。 */
     fun scriptCall(handle: Long, scriptId: Long, method: String, args: Array<Any?>?): Any? =
         gate.locked {
             val raw = rawOf(handle) ?: return@locked null
-            asSession(sessionKey(handle)) { nativeScriptCall(raw, scriptId, method, args) }
+            asSession(handle) { nativeScriptCall(raw, scriptId, method, args) }
         }
 
     /** 串行执行一次生成子类的方法回调。 */
@@ -234,7 +236,7 @@ internal object NativeBsh {
         args: Array<Any?>?
     ): Any? = gate.locked {
         val raw = rawOf(handle) ?: return@locked null
-        asSession(sessionKey(handle)) { nativeSubclassCall(raw, token, method, self, args) }
+        asSession(handle) { nativeSubclassCall(raw, token, method, self, args) }
     }
 
     /** 注入顶层变量：脚本里直接按名字读，等价于 BeanShell 的 `interpreter.set`。
@@ -264,7 +266,7 @@ internal object NativeBsh {
     fun callFunction(handle: Long, name: String, args: Array<Any?>?): Any? =
         gate.locked {
             val raw = rawOf(handle) ?: return@locked null
-            asSession(sessionKey(handle)) { nativeCallFunction(raw, name, args) }
+            asSession(handle) { nativeCallFunction(raw, name, args) }
         }
 
     /**
@@ -347,7 +349,7 @@ internal object NativeBsh {
     /** 已经持有闸门时的 lambda 回调（不再重复加锁）。 */
     fun lambdaCallEntered(handle: Long, lambdaId: Long, method: String, args: Array<Any?>?): Any? {
         val raw = rawOf(handle) ?: return null
-        return asSession(sessionKey(handle)) { nativeLambdaCall(raw, lambdaId, method, args) }
+        return asSession(handle) { nativeLambdaCall(raw, lambdaId, method, args) }
     }
 
     /** 已经持有闸门时的生成子类回调（不再重复加锁）。 */
@@ -359,7 +361,7 @@ internal object NativeBsh {
         args: Array<Any?>?
     ): Any? {
         val raw = rawOf(handle) ?: return null
-        return asSession(sessionKey(handle)) { nativeSubclassCall(raw, token, method, self, args) }
+        return asSession(handle) { nativeSubclassCall(raw, token, method, self, args) }
     }
 
     /**
@@ -373,7 +375,6 @@ internal object NativeBsh {
         gate.locked {
             // 先摘牌再释放：摘牌之后任何回调都进不了原生侧，不会踩到已释放的会话
             val raw = sessionHandles.remove(handle) ?: return@locked
-            sessionIds.remove(raw)
             // 脚本自己注册的 hook 挂在宿主方法上，必须随会话一起撤掉
             releaseSessionHooks(handle)
             nativeDestroy(raw)
@@ -391,7 +392,7 @@ internal object NativeBsh {
         }
     }
 
-    external fun nativeCreate(host: BshHost): Long
+    external fun nativeCreate(host: BshHost, key: Long): Long
 
     external fun nativeEval(handle: Long, script: String, path: String?, root: String?): Int
 
