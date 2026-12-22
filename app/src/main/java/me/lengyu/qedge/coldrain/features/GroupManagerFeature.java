@@ -16,6 +16,9 @@ import me.lengyu.qedge.utils.qq.TroopTool;
  */
 public class GroupManagerFeature implements ColdRainFeature {
 
+    // shouldHandle 每条群消息都会走，正则预编译避免重复 compile
+    private static final Pattern P_UNBAN_NUM = Pattern.compile("#解禁[0-9]+");
+
     @Override
     public boolean shouldHandle(MsgData msgData) {
         if (msgData.type != 2) return false;
@@ -48,7 +51,7 @@ public class GroupManagerFeature implements ColdRainFeature {
                text.equals("禁言列表") ||
                text.equals("一键解禁") ||
                text.equals("踢出禁言列表") ||
-               text.matches("#解禁[0-9]+");
+               P_UNBAN_NUM.matcher(text).matches();
     }
 
     @Override
@@ -257,8 +260,8 @@ public class GroupManagerFeature implements ColdRainFeature {
     }
 
     private boolean canOperate(ColdRainCore core, String troopUin, String targetUin, MsgData msgData) {
-        if (core.isAdminOrSelfForUin(troopUin, targetUin)) {
-            core.reply(msgData, "对方为代管/自身,无法操作");
+        if (core.getMyUin().equals(targetUin)) {
+            core.reply(msgData, "禁止对自己操作操作");
             return false;
         }
         if (!BlackWhiteListFeature.canOperate(core, troopUin, targetUin)) {

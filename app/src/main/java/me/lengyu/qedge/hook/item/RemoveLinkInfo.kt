@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseApiHookItem
 import me.lengyu.qedge.hook.base.Listener
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -43,7 +43,7 @@ object RemoveLinkInfo : BaseApiHookItem<Listener>(), DexKitTask {
             return
         }
 
-        HookUtils.hookBefore(extTextViewMethod) {
+        extTextViewMethod.hookBefore {
             it.args[2] = null
         }
     }

@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.viewinterop.AndroidView
@@ -95,6 +96,7 @@ import me.lengyu.qedge.plugin.view.MediaPanelLoader
 import me.lengyu.qedge.R
 import me.lengyu.qedge.ui.components.dialogs.GlassDialog
 import me.lengyu.qedge.ui.components.dialogs.glassDialogSurface
+import me.lengyu.qedge.ui.core.adaptive.dialogWidth
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -103,6 +105,21 @@ import me.lengyu.qedge.utils.qq.MsgTool
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
 import me.lengyu.qedge.utils.qq.SilkPlayerProxy
 import java.io.File
+
+/**
+ * 平板适配：缩略图每行张数随屏幕宽度增加（手机 5 张，折叠屏 6~8 张，平板 10 张），
+ * 否则平板上每张缩略图会被拉得过大、一屏看不到几张。
+ */
+@Composable
+private fun mediaColumnsPerRow(): Int {
+    // 面板本身限宽 ContentMaxWidth，所以用「屏幕宽度与上限取小」估算真实可用宽度
+    val width = minOf(LocalConfiguration.current.screenWidthDp, 900)
+    return when {
+        width >= 840 -> 8
+        width >= 620 -> 6
+        else -> 5
+    }
+}
 
 /**
  * 表情/语音/视频综合面板内容。
@@ -606,8 +623,9 @@ private fun EmojiPanel(
                         )
                     } else {
                         // chunked 结果缓存，避免每次重组重新分块并生成新列表
-                        val folderRows = remember(galleryFolders) { galleryFolders.chunked(5) }
-                        val galleryRows = remember(galleryFiles) { galleryFiles.chunked(5) }
+                        val perRow = mediaColumnsPerRow()
+                        val folderRows = remember(galleryFolders, perRow) { galleryFolders.chunked(perRow) }
+                        val galleryRows = remember(galleryFiles, perRow) { galleryFiles.chunked(perRow) }
                         LazyColumn(
                             Modifier.weight(1f).padding(horizontal = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -691,7 +709,8 @@ private fun EmojiPanel(
                 if (collectionItems.isEmpty()) {
                     EmptyHint("该合集暂无资源")
                 } else {
-                    val itemRows = remember(collectionItems) { collectionItems.chunked(5) }
+                    val perRow = mediaColumnsPerRow()
+                    val itemRows = remember(collectionItems, perRow) { collectionItems.chunked(perRow) }
                     LazyColumn(
                         Modifier.weight(1f).padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -777,7 +796,8 @@ private fun EmojiPanel(
                 if (favEmos.isEmpty()) {
                     EmptyHint("暂无收藏表情")
                 } else {
-                    val favRows = remember(favEmos) { favEmos.chunked(5) }
+                    val perRow = mediaColumnsPerRow()
+                    val favRows = remember(favEmos, perRow) { favEmos.chunked(perRow) }
                     LazyColumn(
                         Modifier.weight(1f).padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -836,7 +856,8 @@ private fun EmojiPanel(
         }
         else -> {
             // 主界面：本地图库 + 热门合集
-            val collectionRows = remember(collections) { collections.chunked(5) }
+            val perRow = mediaColumnsPerRow()
+            val collectionRows = remember(collections, perRow) { collections.chunked(perRow) }
             LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1275,7 +1296,8 @@ private fun SearchPage(
             if (viewItems.isEmpty()) {
                 EmptyHint("该合集暂无资源")
             } else if (type == "img") {
-                val viewRows = remember(viewItems) { viewItems.chunked(5) }
+                val perRow = mediaColumnsPerRow()
+                val viewRows = remember(viewItems, perRow) { viewItems.chunked(perRow) }
                 LazyColumn(
                     Modifier
                         .weight(1f)
@@ -1712,7 +1734,7 @@ private fun MediaDetailDialog(
         // 拦截点击避免冒泡关闭
         Column(
             Modifier
-                .fillMaxWidth(0.85f)
+                .dialogWidth(0.85f)
                 .glassDialogSurface(RoundedCornerShape(20.dp))
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -1930,7 +1952,7 @@ private fun AudioDetailDialog(
     ) {
         Column(
             Modifier
-                .fillMaxWidth(0.85f)
+                .dialogWidth(0.85f)
                 .glassDialogSurface(RoundedCornerShape(20.dp))
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -2441,7 +2463,7 @@ private fun RenameDialog(
     ) {
         Column(
             Modifier
-                .fillMaxWidth(0.85f)
+                .dialogWidth(0.85f)
                 .glassDialogSurface(RoundedCornerShape(20.dp))
                 .padding(20.dp)
         ) {
@@ -2698,7 +2720,7 @@ private fun UploadTagDialog(
     ) {
         Column(
             Modifier
-                .fillMaxWidth(0.85f)
+                .dialogWidth(0.85f)
                 .glassDialogSurface(RoundedCornerShape(20.dp))
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },

@@ -201,7 +201,7 @@ public class FromServiceMsgDispatcher {
                     JSONObject json = null;
 
                     // OlPush 消息（原有的 DispatcherListener + 群成员加入 TroopJoinListener）
-                    if (SERVICE_CMD.equals(cmd) && (!listeners.isEmpty() || !joinListeners.isEmpty())) {
+                    if (SERVICE_CMD.equals(cmd)) {
                         if (json == null) {
                             ProtoData data = new ProtoData();
                             data.fromBytes(wupBuffer);
@@ -216,36 +216,39 @@ public class FromServiceMsgDispatcher {
                         }
 
                         // 群成员加入：ontype=33 且 type=130/131 才上报，退群(其它 type)忽略
-                        if (!joinListeners.isEmpty()) {
-                            try {
-                                JSONObject top1 = json.optJSONObject("1");
-                                if (top1 != null) {
-                                    JSONObject msgType = top1.optJSONObject("2");
-                                    int ontype = msgType != null ? optInt(msgType, "1") : 0;
-                                    if (ontype == 33) {
-                                        JSONObject json3 = top1.optJSONObject("3");
-                                        if (json3 != null) {
-                                            // 主格式是 3.2；部分版本入群信息直接挂在 3 上
-                                            JSONObject joinInfo = json3.optJSONObject("2");
-                                            JoinInfo info = parseJoinInfo(joinInfo);
-                                            if (info == null) {
-                                                info = parseJoinInfo(json3);
-                                            }
-                                            if (info != null) {
-                                                for (TroopJoinListener l : joinListeners) {
-                                                    try {
-                                                        l.onTroopJoin(info.troopUin, info.memberUid, info.adminUid, info.type);
-                                                    } catch (Throwable e) {
-                                                        LogUtils.e(TAG, "join dispatch error: " + e.getMessage());
-                                                    }
+                        try {
+                            JSONObject top1 = json.optJSONObject("1");
+                            if (top1 != null) {
+                                JSONObject msgType = top1.optJSONObject("2");
+                                int ontype = msgType != null ? optInt(msgType, "1") : 0;
+                                if (ontype == 33) {
+                                    // TODO debug: 输出进群推送原始 proto(JSON)，分块避免 logcat 截断
+                                    String raw = json.toString();
+                                    for (int p = 0; p < raw.length(); p += 3000) {
+                                        LogUtils.i("OnTroopJoin", "join raw[" + (p / 3000) + "]: " + raw.substring(p, Math.min(p + 3000, raw.length())));
+                                    }
+                                    JSONObject json3 = top1.optJSONObject("3");
+                                    if (json3 != null) {
+                                        // 主格式是 3.2；部分版本入群信息直接挂在 3 上
+                                        JSONObject joinInfo = json3.optJSONObject("2");
+                                        JoinInfo info = parseJoinInfo(joinInfo);
+                                        if (info == null) {
+                                            info = parseJoinInfo(json3);
+                                        }
+                                        if (info != null) {
+                                            for (TroopJoinListener l : joinListeners) {
+                                                try {
+                                                    l.onTroopJoin(info.troopUin, info.memberUid, info.adminUid, info.type);
+                                                } catch (Throwable e) {
+                                                    LogUtils.e(TAG, "join dispatch error: " + e.getMessage());
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            } catch (Throwable e) {
-                                LogUtils.e(TAG, "join parse error: " + e.getMessage());
                             }
+                        } catch (Throwable e) {
+                            LogUtils.e(TAG, "join parse error: " + e.getMessage());
                         }
                     }
 

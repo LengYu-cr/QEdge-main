@@ -7,7 +7,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
@@ -19,7 +22,7 @@ import me.lengyu.qedge.ui.components.dialogs.RepeatMsgAction
 import me.lengyu.qedge.ui.components.dialogs.RepeatMsgActionDialog
 import me.lengyu.qedge.ui.components.dialogs.showVideoParseSheet
 import me.lengyu.qedge.ui.components.dialogs.RawTextDialog
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -29,6 +32,7 @@ import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.plugin.bean.MsgData
 import me.lengyu.qedge.common.ModuleScope
 import me.lengyu.qedge.utils.qq.ExtraTool
+import me.lengyu.qedge.utils.qq.FriendTool
 import me.lengyu.qedge.utils.qq.MsgTool
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
 import me.lengyu.qedge.utils.qq.VideoParseTool
@@ -37,10 +41,7 @@ import com.tencent.qqnt.kernel.nativeinterface.MsgRecord
 import com.tencent.qqnt.kernelpublic.nativeinterface.Contact
 import java.io.File
 import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import java.util.ArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 /**
  * @Author 冷雨
  * @Description 消息复读
@@ -52,6 +53,14 @@ class RepeatMsg : BaseSwitchHookItem() {
         private const val TAG = "RepeatMsg"
         private const val SP_KEY = "repeat_msg"
         private const val ICON_SP_KEY = "repeat_msg_icon"
+        /** 复读是否保留原消息的气泡/字体等特效（默认开启，即当前行为） */
+        private const val CFG_KEEP_EFFECT = "repeat_msg_keep_effect"
+        /** 按钮显示方式：1 = QQ 原生（仅走 P1）；2 = 增强（P1 + handleUIState 兜底，默认） */
+        private const val CFG_MODE = "repeat_msg_mode"
+
+        /** 反向复读：短按复读带 @ 的消息时，把原来的 @ 替换成艾特对方 */
+        private const val CFG_REVERSE_AT = "repeat_reverse_at"
+        private const val MODE_NATIVE = 1
         // setTag(int, Object) 的 key 必须是本应用资源 id，否则会抛
         // "The key must be an application-specific resource id."
         private val ICON_TAG_KEY = R.id.repeat_icon_tag
@@ -167,8 +176,74 @@ class RepeatMsg : BaseSwitchHookItem() {
             val customIcon: Bitmap?
         )
 
+        /** 挂在气泡本体上的自建按钮（用气泡容器的 tag 找到，避免重复创建） */
+        private class OwnIcon(val view: ImageView)
+
         fun isEnabled(): Boolean {
             return ModuleConfig.getBoolean(SP_KEY, false)
+        }
+
+        /** true = QQ 原生（仅走 P1，不挂兜底）；false = 增强（P1 + 兜底），默认 QQ 原生 */
+        fun isNativeMode(): Boolean {
+            return ModuleConfig.getInt(CFG_MODE, 1) == MODE_NATIVE
+        }
+
+        /** VB 字段缓存：当前消息 / 气泡根视图 */
+        private val itemFieldCache = java.util.concurrent.ConcurrentHashMap<Class<*>, Any>()
+        private val rootViewFieldCache = java.util.concurrent.ConcurrentHashMap<Class<*>, Any>()
+
+        /** 沿继承链按条件查字段（“没找到”也一起缓存） */
+        private fun findFieldCached(
+            clazz: Class<*>,
+            cache: java.util.concurrent.ConcurrentHashMap<Class<*>, Any>,
+            predicate: (java.lang.reflect.Field) -> Boolean
+        ): java.lang.reflect.Field? {
+            val cached = cache[clazz]
+            if (cached != null) return if (cached === FIELD_NOT_FOUND) null else cached as java.lang.reflect.Field
+
+            var current: Class<*>? = clazz
+            var found: java.lang.reflect.Field? = null
+            while (current != null && found == null) {
+                found = current.declaredFields.firstOrNull(predicate)?.apply { isAccessible = true }
+                current = current.superclass
+            }
+            cache[clazz] = found ?: FIELD_NOT_FOUND
+            return found
+        }
+
+        @Volatile
+        private var cachedBubbleBindMethod: Method? = null
+        @Volatile
+        private var bubbleBindSearched = false
+
+        /** 气泡 VB 的状态回调（框架方法名，不混淆），P1 不跑的消息用它兜底 */
+        @Synchronized
+        private fun getBubbleBindMethod(hostCL: ClassLoader): Method? {
+            cachedBubbleBindMethod?.let { return it }
+            if (bubbleBindSearched) return null
+            bubbleBindSearched = true
+            return try {
+                val vbClass = XposedHelpers.findClass(
+                    "com.tencent.mobileqq.aio.msglist.holder.AIOBubbleMsgItemVB",
+                    hostCL
+                )
+                vbClass.declaredMethods.firstOrNull {
+                    it.name == "handleUIState" && it.parameterCount == 1
+                }?.also { it.isAccessible = true }.also { cachedBubbleBindMethod = it }
+            } catch (e: Exception) {
+                LogUtils.e(TAG, "getBubbleBindMethod failed: ${e.message}")
+                null
+            }
+        }
+
+        /** 复读是否保留气泡/字体等特效：默认开启 */
+        fun keepEffectEnabled(): Boolean {
+            return ModuleConfig.getBoolean(CFG_KEEP_EFFECT, true)
+        }
+
+        /** 短按复读是否启用反向复读（原消息有 @ 时改为艾特对方）：默认关闭 */
+        fun reverseAtEnabled(): Boolean {
+            return ModuleConfig.getBoolean(CFG_REVERSE_AT, false)
         }
 
         @Synchronized
@@ -199,6 +274,7 @@ class RepeatMsg : BaseSwitchHookItem() {
                 null
             }
         }
+
     }
 
     private var lastClickTime = 0L
@@ -215,66 +291,205 @@ class RepeatMsg : BaseSwitchHookItem() {
                 LogUtils.e(TAG, "repeatMsg method not found")
                 return
             }
-            HookUtils.hookAfter(targetMethod) { param ->
+            targetMethod.hookAfter { param ->
                 onHandleIntent(param)
+            }
+
+            // 增强模式：特殊消息（P1 不跑 / 槽位 0×0）走气泡状态回调兜底，把按钮放进消息下方。
+            // QQ 原生模式只保留 P1，不挂兜底。
+            if (!isNativeMode()) {
+                val bubbleBind = getBubbleBindMethod(hostCL)
+                if (bubbleBind == null) {
+                    LogUtils.e(TAG, "bubble handleUIState not found, fallback disabled")
+                } else {
+                    bubbleBind.hookAfter { param ->
+                        onBubbleBound(param)
+                    }
+                }
             }
         } catch (e: Exception) {
             LogUtils.e(TAG, "onHook failed: ${e.message}")
         }
     }
 
+    /**
+     * QQ 的 +1 图标自带一个专属槽位（icon 的父 FrameLayout，位于气泡右侧），
+     * 但槽位尺寸是按 measure 结果算的：图标 GONE 时会被量成 0×0，只改图标可见性没用。
+     * 这里：隐藏 QQ 图标 → 槽位设为 VISIBLE → 槽位里放自己的图标 → requestLayout
+     * 让模板重新测量，槽位就会拿到正常尺寸。
+     */
     private fun onHandleIntent(param: XC_MethodHook.MethodHookParam) {
         try {
             if (!isEnabled()) return
 
             val lazyField = getLazyField(param.thisObject.javaClass) ?: return
             val lazy = lazyField.get(param.thisObject) ?: return
-
-            val repeatView = invokeNoArg(lazy, lazyValueMethodCache, "getValue") as? ImageView ?: return
-
-            // 会话上下文取一次，避免后面重复走 View.getContext
-            val viewContext = repeatView.context
-            if (viewContext.javaClass.name.contains("MultiForwardActivity")) return
+            val qqIcon = invokeNoArg(lazy, lazyValueMethodCache, "getValue") as? ImageView ?: return
 
             val aioMsgItem = param.args.getOrNull(1) ?: return
             val msgRecord = invokeNoArg(aioMsgItem, msgRecordMethodCache, "getMsgRecord") as? MsgRecord ?: return
+            // 灰字提示（msgType 5，如"加入了群聊"）不显示复读按钮
+            if (msgRecord.msgType == 5) return
 
-            if (repeatView.visibility != View.VISIBLE) {
-                repeatView.visibility = View.VISIBLE
-            }
-
-            val customIcon = loadCustomIcon()
-            val applied = repeatView.getTag(ICON_TAG_KEY) as? RepeatTag
-            val iconChanged = applied == null ||
-                    applied.icon !== repeatView.drawable ||
-                    applied.customIcon !== customIcon
-
-            // 同一条消息、图标也没变：列表刷新/滚动会重复回调，这里直接跳过，
-            // 不再重建监听器与重新设置图标
-            if (applied != null && !iconChanged && applied.record === msgRecord) {
-                return
+            if (qqIcon.visibility != View.GONE) {
+                qqIcon.visibility = View.GONE
             }
 
-            // 图标没变就不重设，避免每次 UI 更新都触发资源解析/重绘
-            if (iconChanged) {
-                if (customIcon != null) {
-                    repeatView.setImageBitmap(customIcon)
-                } else {
-                    repeatView.setImageResource(R.drawable.repeat)
-                }
+            val slot = qqIcon.parent as? ViewGroup ?: return
+            if (slot.visibility != View.VISIBLE) {
+                slot.visibility = View.VISIBLE
             }
-            repeatView.setOnClickListener {
-                if (isDoubleClick()) return@setOnClickListener
-                performRepeat(msgRecord)
+
+            val icon = ensureOwnIcon(slot)
+            applyRepeatButton(icon, msgRecord)
+
+            // 让模板重新测量，把 GONE 时量成 0×0 的槽位撑回正常尺寸
+            var current: View? = slot
+            var depth = 0
+            while (current != null && depth < 3) {
+                current.requestLayout()
+                current = current.parent as? View
+                depth++
             }
-            repeatView.setOnLongClickListener {
-                showActionDialog(msgRecord, viewContext)
-                true
+
+            // 槽位有尺寸：直接留在 QQ +1 原生位置（气泡右侧），不做平移 —— 以前这样所有消息都能显示。
+            // 槽位 0×0（这类消息本身不显示 +1）：塞进气泡内容流末尾，即显示在消息下方。
+            icon.post {
+                val bubble = (slot.parent as? ViewGroup)?.let { findBubbleInTemplate(it, 0) }
+                if (slot.width > 0 && slot.height > 0) return@post
+                if (bubble == null || icon.parent === bubble) return@post
+                (icon.parent as? ViewGroup)?.removeView(icon)
+                val density = bubble.resources.displayMetrics.density
+                val size = (25 * density).toInt()
+                bubble.addView(icon, ViewGroup.LayoutParams(size, size))
             }
-            repeatView.setTag(ICON_TAG_KEY, RepeatTag(msgRecord, repeatView.drawable, customIcon))
         } catch (e: Exception) {
             LogUtils.e(TAG, "onHandleIntent: ${e.message}")
         }
+    }
+
+    /** 特殊消息兜底：P1 不跑的消息把按钮塞进气泡本体内，显示在消息下方 */
+    private fun onBubbleBound(param: XC_MethodHook.MethodHookParam) {
+        try {
+            if (!isEnabled()) return
+            val vb = param.thisObject ?: return
+
+            val msgItemField = findFieldCached(vb.javaClass, itemFieldCache) {
+                it.type.name == "com.tencent.mobileqq.aio.msg.AIOMsgItem"
+            } ?: return
+            val msgItem = msgItemField.get(vb) ?: return
+            val msgRecord = invokeNoArg(msgItem, msgRecordMethodCache, "getMsgRecord") as? MsgRecord ?: return
+            if (msgRecord.chatType != 1 && msgRecord.chatType != 2 && msgRecord.chatType != 100) return
+            // 灰字提示不显示复读按钮
+            if (msgRecord.msgType == 5) return
+
+            val rootField = findFieldCached(vb.javaClass, rootViewFieldCache) {
+                it.type == View::class.java
+            } ?: return
+            val root = rootField.get(vb) as? ViewGroup ?: return
+
+            // 延迟到当前帧绑定结束再判断，P1 已在槽位挂过按钮的消息直接跳过，避免出现两个
+            root.post {
+                if (root.width == 0 || root.height == 0) return@post
+                if (hasOwnIcon(root, 0)) return@post
+                val bubble = findBubbleInTemplate(root, 0) ?: return@post
+                val icon = ensureOwnIcon(bubble)
+                applyRepeatButton(icon, msgRecord)
+            }
+        } catch (e: Exception) {
+            LogUtils.e(TAG, "onBubbleBound: ${e.message}")
+        }
+    }
+
+    /** 视图树里是否已经有我们挂的按钮 */
+    private fun hasOwnIcon(parent: ViewGroup, depth: Int): Boolean {
+        if (depth > 10) return false
+        if (parent.getTag(ICON_TAG_KEY) is OwnIcon) return true
+        for (i in 0 until parent.childCount) {
+            val child = parent.getChildAt(i) ?: continue
+            if (child.getTag(ICON_TAG_KEY) is OwnIcon) return true
+            if (child is ViewGroup && hasOwnIcon(child, depth + 1)) return true
+        }
+        return false
+    }
+
+    /** 在 TemplateLayout 里找气泡本体 BubbleLayoutCompatPress */
+    private fun findBubbleInTemplate(parent: ViewGroup, depth: Int): ViewGroup? {
+        if (depth > 3) return null
+        for (i in 0 until parent.childCount) {
+            val child = parent.getChildAt(i) ?: continue
+            if (child.javaClass.simpleName.contains("BubbleLayoutCompatPress")) {
+                return child as? ViewGroup
+            }
+            if (child is ViewGroup) {
+                findBubbleInTemplate(child, depth + 1)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** 在 +1 槽位里放自己的复读按钮（首次创建，后续复用） */
+    private fun ensureOwnIcon(slot: ViewGroup): ImageView {
+        (slot.getTag(ICON_TAG_KEY) as? OwnIcon)?.let { return it.view }
+
+        val density = slot.resources.displayMetrics.density
+        val size = (25 * density).toInt()
+
+        val icon = ImageView(slot.context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            isClickable = true
+        }
+        val lp: ViewGroup.LayoutParams = when (slot) {
+            is FrameLayout -> FrameLayout.LayoutParams(size, size, Gravity.CENTER)
+            else -> ViewGroup.LayoutParams(size, size)
+        }
+        slot.addView(icon, lp)
+        slot.setTag(ICON_TAG_KEY, OwnIcon(icon))
+        icon.setTag(ICON_TAG_KEY, OwnIcon(icon))
+        return icon
+    }
+
+    /** 设置图标可见性、图标资源与点击/长按监听（同一条消息且图标未变时跳过） */
+    private fun applyRepeatButton(repeatView: ImageView, msgRecord: MsgRecord) {
+        // 会话上下文取一次，避免后面重复走 View.getContext
+        val viewContext = repeatView.context
+        if (viewContext.javaClass.name.contains("MultiForwardActivity")) return
+
+        if (repeatView.visibility != View.VISIBLE) {
+            repeatView.visibility = View.VISIBLE
+        }
+        // 气泡本体可能有子 View 叠在上面，稍微抬高 Z 保证图标可点可见
+        repeatView.translationZ = 1f
+
+        val customIcon = loadCustomIcon()
+        val applied = repeatView.getTag(ICON_TAG_KEY) as? RepeatTag
+        val iconChanged = applied == null ||
+                applied.icon !== repeatView.drawable ||
+                applied.customIcon !== customIcon
+
+        // 同一条消息、图标也没变：列表刷新/滚动会重复回调，这里直接跳过，
+        // 不再重建监听器与重新设置图标
+        if (applied != null && !iconChanged && applied.record === msgRecord) {
+            return
+        }
+
+        // 图标没变就不重设，避免每次 UI 更新都触发资源解析/重绘
+        if (iconChanged) {
+            if (customIcon != null) {
+                repeatView.setImageBitmap(customIcon)
+            } else {
+                repeatView.setImageResource(R.drawable.repeat)
+            }
+        }
+        repeatView.setOnClickListener {
+            if (isDoubleClick()) return@setOnClickListener
+            performRepeat(msgRecord)
+        }
+        repeatView.setOnLongClickListener {
+            showActionDialog(msgRecord, viewContext)
+            true
+        }
+        repeatView.setTag(ICON_TAG_KEY, RepeatTag(msgRecord, repeatView.drawable, customIcon))
     }
 
     /**
@@ -313,6 +528,37 @@ class RepeatMsg : BaseSwitchHookItem() {
                 )
             }
 
+            if (msgData.atList.size > 0) {
+                val selfMsg = isSelfMsg(msgData)
+                actions.add(
+                    RepeatMsgAction(
+                        "反向艾特",
+                        if (selfMsg) "自己的消息，将直接复读原消息（艾特自己没意义）"
+                        else "将会艾特他，并复读他的消息"
+                    ) {
+                        if (selfMsg) {
+                            performRepeat(msgRecord)
+                            Toasts.showCustomToast("已复读原消息")
+                        } else {
+                            val newElements = buildReverseAtElements(msgData, elements)
+                            if (newElements == null) {
+                                // 拿不到 uid/昵称时退回文本方式，别让这个操作直接失效
+                                val content = elements
+                                    .mapNotNull { it.textElement?.takeIf { t -> t.atType == 0 }?.content }
+                                    .joinToString("")
+                                    .ifEmpty { " " }
+                                MsgTool.sendMsg(msgData.contact, "[atUin=${msgData.userUin}]$content")
+                                Toasts.showCustomToast("已发送文本消息")
+                            } else {
+                                MsgTool.sendMsgInternal(msgData.contact, newElements)
+                                Toasts.showCustomToast("已真实反向艾特消息")
+                            }
+                            Toasts.showCustomToast("已反向艾特他")
+                        }
+                    }
+                )
+            }
+
             // 复制外显：图片元素自带的 summary 字段（QQ 里图片旁那行文字）。
             // 普通照片通常为空，表情包/自定义过外显的图片才有内容
             val picElements = msgRecord.elements?.filter { it.picElement != null } ?: emptyList()
@@ -335,88 +581,22 @@ class RepeatMsg : BaseSwitchHookItem() {
                 )
             }
 
-            // 复制路径：视频（异步获取在线播放地址）
+            // 复制链接：视频（在线播放地址，拿不到时退回 file:// 本地路径）
             if (msgData.videoList.size > 0) {
                 actions.add(
                     RepeatMsgAction("复制链接", "视频(获取在线播放地址)") {
-                        try {
-                            val richMediaService = QQCurrentEnv.getRichMediaService()
-                            if (richMediaService == null) {
-                                Toasts.showCustomToast("富媒体服务不可用")
-                                return@RepeatMsgAction
-                            }
-
-                            val contact = msgData.contact ?: return@RepeatMsgAction
-                            val videoElement = msgData.data.elements?.firstOrNull { it.videoElement != null }
-                            val filterMsgElement = msgData.data.elements?.firstOrNull { it.filterMsgElement != null }   
-                            if (videoElement == null && filterMsgElement == null) {
-                                Toasts.showCustomToast("未找到视频元素")
-                                return@RepeatMsgAction
-                            }
-                            val elementId = videoElement?.elementId ?: filterMsgElement?.elementId ?: return@RepeatMsgAction
-
-                            // 关键：枚举/参数/回调类都必须用宿主 ClassLoader 的类。模块 stub 是
-                            // compileOnly 不打包，运行时若用模块自己的接口实现类做 callback，宿主内核
-                            // 的 JNI 环境无法识别该类，异步回调阶段会在 native 层直接崩溃（进程 abort，
-                            // 无 Java 日志可捕获）。故 callback 用宿主接口的动态代理生成。
-                            val hostCL = richMediaService.javaClass.classLoader
-                            val codecClass = XposedHelpers.findClass(
-                                "com.tencent.qqnt.kernel.nativeinterface.VideoCodecFormatType", hostCL
-                            )
-                            val rmParamsClass = XposedHelpers.findClass(
-                                "com.tencent.qqnt.kernel.nativeinterface.RMReqExParams", hostCL
-                            )
-                            val callbackClass = XposedHelpers.findClass(
-                                "com.tencent.qqnt.kernel.nativeinterface.IVideoPlayUrlCallback", hostCL
-                            )
-                            // 宿主的 VideoCodecFormatType.KCODECFORMATH264 枚举实例
-                            val codecH264 = codecClass.enumConstants?.firstOrNull {
-                                (it as? Enum<*>)?.name == "KCODECFORMATH264"
-                            } ?: codecClass.enumConstants?.get(0)
-                            // 用宿主类构造 RMReqExParams(downSourceType=1, triggerType=0)
-                            val rMReqExParams = XposedHelpers.newInstance(
-                                rmParamsClass,
-                                arrayOf<Class<*>>(Integer.TYPE, Integer.TYPE),
-                                1, 0
-                            )
-
-                            // 用宿主 ClassLoader + 宿主接口生成回调代理，代理类由宿主 CL 定义，
-                            // 内核 JNI 可正常识别；结果对象是宿主 VideoPlayUrlResult，通过反射读字段。
-                            val callback = Proxy.newProxyInstance(
-                                hostCL, arrayOf(callbackClass)
-                            ) { _, m, args ->
-                                if (m.name == "onResult") {
-                                    val code = (args?.getOrNull(0) as? Int) ?: -1
-                                    val msg = args?.getOrNull(1) as? String
-                                    val result = args?.getOrNull(2)
-                                    hostActivity.runOnUiThread {
-                                        runCatching {
-                                            val url = if (code == 0) extractVideoUrl(result) else null
-                                            if (!url.isNullOrEmpty()) {
-                                                copyToClipboard(hostActivity, url)
-                                                Toasts.showCustomToast("已复制视频地址到剪贴板")
-                                            } else {
-                                                Toasts.showCustomToast(msg ?: "获取视频地址失败")
-                                            }
-                                        }.onFailure { LogUtils.e(TAG, "video onResult error: ${it.message}") }
-                                    }
+                        Toasts.showCustomToast("正在获取视频地址...")
+                        ModuleScope.launchIOJava(TAG) {
+                            val url = msgData.resolveVideoUrl()
+                                ?: msgData.videoList.firstOrNull()?.takeIf { it.isNotEmpty() }
+                            hostActivity.runOnUiThread {
+                                if (!url.isNullOrEmpty()) {
+                                    copyToClipboard(hostActivity, url)
+                                    Toasts.showCustomToast("已复制视频地址到剪贴板")
+                                } else {
+                                    Toasts.showCustomToast("获取视频地址失败")
                                 }
-                                // onResult 返回 void
-                                null
                             }
-
-                            val method = XposedHelpers.findMethodExact(
-                                richMediaService.javaClass, "getVideoPlayUrlV2",
-                                contact.javaClass, java.lang.Long.TYPE, java.lang.Long.TYPE,
-                                codecClass, rmParamsClass, callbackClass
-                            )
-                            method.invoke(
-                                richMediaService, contact, msgData.msgId, elementId,
-                                codecH264, rMReqExParams, callback
-                            )
-                        } catch (e: Throwable) {
-                            LogUtils.e(TAG, "video copy error: ${e.message}")
-                            Toasts.showCustomToast("获取视频地址失败: ${e.message}")
                         }
                     }
                 )
@@ -445,37 +625,12 @@ class RepeatMsg : BaseSwitchHookItem() {
             if (msgData.pttList.size > 0) {
                 actions.add(
                     RepeatMsgAction("复制链接", "语音(获取在线播放地址)") {
-                        val pttElement = msgData.data.elements
-                            ?.firstOrNull { it.pttElement != null }?.pttElement
-                        if (pttElement == null) {
-                            Toasts.showCustomToast("未找到语音元素")
-                            return@RepeatMsgAction
-                        }
                         Toasts.showCustomToast("正在获取语音地址...")
                         // fetchPacket 会阻塞等待回包，必须放到 IO 线程执行
                         ModuleScope.launchIOJava(TAG) {
-                            val url = runCatching {
-                                // chatType==1 为好友(c2c)，其余按群处理
-                                if (msgData.type == 1) {
-                                    ExtraTool.getFriendPttUrl(
-                                        msgData.peerUid,
-                                        pttElement.md5HexStr,
-                                        pttElement.fileUuid,
-                                        pttElement.fileName,
-                                        pttElement.filePath,
-                                        msgData.time
-                                    )
-                                } else {
-                                    ExtraTool.getGroupPttUrl(
-                                        pttElement.md5HexStr,
-                                        pttElement.fileUuid,
-                                        pttElement.fileName,
-                                        pttElement.fileSize,
-                                        pttElement.filePath,
-                                        msgData.time
-                                    )
-                                }
-                            }.getOrNull()
+                            val url = msgData.resolvePttUrl()
+                                ?: msgData.pttList.firstOrNull { it.startsWith("http") }
+                                ?: msgData.pttList.firstOrNull { it.startsWith("file://") }
                             hostActivity.runOnUiThread {
                                 if (!url.isNullOrEmpty()) {
                                     copyToClipboard(hostActivity, url)
@@ -489,99 +644,25 @@ class RepeatMsg : BaseSwitchHookItem() {
                 )
             }
 
-            // 复制链接：文件消息(msgType==3)，通过 kernel 反查下载直链
-            if (msgData.msgType == 3) {
+            // 复制链接：文件消息(带 FileElement)
+            // 群文件(chatType==2, peerUin 即群号) 走 0x6d6_2；私聊/C2C(chatType==1) 走 0xe37_1200
+            val fileElement = msgData.data.elements
+                ?.firstOrNull { it.fileElement != null }?.fileElement
+            if (fileElement != null) {
                 actions.add(
                     RepeatMsgAction("复制链接", "文件(获取下载链接)") {
-                        try {
-                            val fileElement = msgData.data.elements
-                                ?.firstOrNull { it.fileElement != null }?.fileElement
-                            // FileElement 是宿主类，field 已在 MsgData/MsgTool 使用过，可直接访问
-                            val fileUuid = fileElement?.fileUuid
-                            val fileName = fileElement?.fileName
-                            if (fileUuid.isNullOrEmpty()) {
-                                Toasts.showCustomToast("未找到文件标识(uuid)")
-                                return@RepeatMsgAction
-                            }
-                            Toasts.showCustomToast("正在获取文件下载链接...")
-
-                            val fileAssistantService = QQCurrentEnv.getFileAssistantService()
-                            if (fileAssistantService == null) {
-                                Toasts.showCustomToast("文件助手服务不可用")
-                                return@RepeatMsgAction
-                            }
-                            // getFileAssistantService 返回的是 api 层包装类(com.tencent.qqnt.kernel.api.impl.hl)，
-                            // 它继承自 BaseService，私有字段 service 持有真正的 native
-                            // IKernelFileAssistantService(getFileAssistantModelByUUIDs 等方法在其上)，反射读取。
-                            val nativeService = readFieldViaHierarchy(fileAssistantService, "service")
-                            if (nativeService == null) {
-                                Toasts.showCustomToast("未找到文件助手内核服务")
-                                return@RepeatMsgAction
-                            }
-
-                            // 枚举/参数/回调类都必须用宿主 ClassLoader 的类。模块 stub 是
-                            // compileOnly 不打包，运行时若用模块自己的接口实现类做 callback，宿主内核
-                            // 的 JNI 环境无法识别该类，异步回调阶段会在 native 层直接崩溃。故 callback
-                            // 用宿主接口的动态代理生成。
-                            val hostCL = ReflectUtils.hostClassLoader
-                            val faInfoCallbackClass = XposedHelpers.findClass(
-                                "com.tencent.qqnt.kernel.nativeinterface.IGetFAInfoCallback", hostCL
-                            )
-
-                            val nativeServiceClass = nativeService.javaClass
-                            // getFileAssistantModelByUUIDs(ArrayList<String>, IGetFAInfoCallback)
-                            val method = nativeServiceClass.declaredMethods.firstOrNull { m ->
-                                m.parameterCount == 2 &&
-                                m.parameterTypes[0] == ArrayList::class.java &&
-                                m.name.contains("getFileAssistantModelByUUIDs")
-                            } ?: XposedHelpers.findMethodExact(
-                                nativeServiceClass, "getFileAssistantModelByUUIDs",
-                                ArrayList::class.java, faInfoCallbackClass
-                            )
-                            method.isAccessible = true
-
-                            val uuidList = ArrayList<String>().apply { add(fileUuid) }
-                            val callback = Proxy.newProxyInstance(
-                                hostCL, arrayOf(faInfoCallbackClass)
-                            ) { _, m, args ->
-                                if (m.name == "onResult") {
-                                    val code = (args?.getOrNull(0) as? Int) ?: -1
-                                    val msg = args?.getOrNull(1) as? String
-                                    val modelList = args?.getOrNull(2) as? List<*>
-                                    LogUtils.i(TAG, "file onResult code=$code msg=$msg listSize=${modelList?.size}")
-                                    hostActivity.runOnUiThread {
-                                        runCatching {
-                                            var diag = ""
-                                            val url = if (code == 0 && modelList != null) {
-                                                modelList.firstNotNullOfOrNull { model ->
-                                                    // FileAssistantModel 是宿主类，不能 cast，反射读 extModel.fileUrl
-                                                    val extModel = ReflectUtils.getFieldValue(model, "extModel")
-                                                    val extModelNull = extModel == null
-                                                    val fileUrl = if (extModelNull) null else ReflectUtils.getFieldValue(extModel, "fileUrl") as? String
-                                                    diag += ";extNull=$extModelNull;fileUrl=[$fileUrl];remoteFileId=[${ReflectUtils.getFieldValue(model, "remoteFileId")}]"
-                                                    fileUrl?.takeIf { it.isNotEmpty() }
-                                                }
-                                            } else {
-                                                diag += ";code=$code"
-                                                null
-                                            }
-                                            LogUtils.i(TAG, "file diag$diag")
-                                            if (!url.isNullOrEmpty()) {
-                                                copyToClipboard(hostActivity, url)
-                                                Toasts.showCustomToast(if (fileName.isNullOrEmpty()) "已复制文件下载链接" else "已复制文件下载链接: $fileName")
-                                            } else {
-                                                Toasts.showCustomToast(msg ?: "获取文件下载链接失败$diag")
-                                            }
-                                        }.onFailure { LogUtils.e(TAG, "file onResult error: ${it.message}") }
-                                    }
+                        Toasts.showCustomToast("正在获取文件下载链接...")
+                        // fetchPacket 会阻塞等待回包，必须放到 IO 线程执行
+                        ModuleScope.launchIOJava(TAG) {
+                            val url = msgData.resolveFileUrl() ?: msgData.path.takeIf { it.isNotEmpty() }
+                            hostActivity.runOnUiThread {
+                                if (!url.isNullOrEmpty()) {
+                                    copyToClipboard(hostActivity, url)
+                                    Toasts.showCustomToast("已复制文件下载链接")
+                                } else {
+                                    Toasts.showCustomToast("获取文件下载链接失败")
                                 }
-                                null
                             }
-
-                            method.invoke(nativeService, uuidList, callback)
-                        } catch (e: Throwable) {
-                            LogUtils.e(TAG, "file copy error: ${e.message}")
-                            Toasts.showCustomToast("获取文件下载链接失败: ${e.message}")
                         }
                     }
                 )
@@ -657,27 +738,6 @@ class RepeatMsg : BaseSwitchHookItem() {
         }
     }
 
-    /**
-     * 从宿主 VideoPlayUrlResult 中反射取出视频在线地址。
-     * result 是宿主 ClassLoader 的类，模块 stub 与之不是同一个 Class，不能直接 cast，
-     * 故按字段名反射读取：优先 domainUrl，退回 v4IpUrl / v6IpUrl；再取列表首元素的 url 字段。
-     * 字段名为 QQ 内核公开数据类的稳定字段，方法名混淆不影响字段访问。
-     */
-    private fun extractVideoUrl(result: Any?): String? {
-        if (result == null) return null
-        try {
-            for (field in arrayOf("domainUrl", "v4IpUrl", "v6IpUrl")) {
-                val list = ReflectUtils.getFieldValue(result, field) as? List<*> ?: continue
-                val first = list.firstOrNull() ?: continue
-                val url = ReflectUtils.getFieldValue(first, "url") as? String
-                if (!url.isNullOrEmpty()) return url
-            }
-        } catch (e: Throwable) {
-            LogUtils.e(TAG, "extractVideoUrl error: ${e.message}")
-        }
-        return null
-    }
-
 
 
 
@@ -729,16 +789,29 @@ class RepeatMsg : BaseSwitchHookItem() {
         return output.absolutePath
     }
 
+    /** TIM 的 MsgElement 没有 filterMsgElement 字段，这里反射读取，缺失时按 null 处理。 */
+    private fun hasFilterMsgElement(element: Any): Boolean =
+        runCatching { element.javaClass.getField("filterMsgElement").get(element) != null }
+            .getOrDefault(false)
+
+    private fun getFilterMsgElement(element: Any): Any? =
+        runCatching { element.javaClass.getField("filterMsgElement").get(element) }.getOrNull()
+
+    private fun getStringField(target: Any?, name: String): String? =
+        target?.let {
+            runCatching { it.javaClass.getField(name).get(it) as? String }.getOrNull()
+        }
+
     /** 优先拿在线地址并下载；拿不到链接就直接用本地路径。 */
     private fun resolveVideoFile(msgData: MsgData): String? {
         val elements = msgData.data.elements
         val videoMsgElement = elements?.firstOrNull { it.videoElement != null }
-        val filterMsgElement = elements?.firstOrNull { it.filterMsgElement != null }
+        val filterMsgElement = elements?.firstOrNull { hasFilterMsgElement(it) }
         val elementId = videoMsgElement?.elementId ?: filterMsgElement?.elementId
         val contact = msgData.contact
 
         if (contact != null && elementId != null) {
-            val url = requestVideoPlayUrl(contact, msgData.msgId, elementId)
+            val url = msgData.resolveVideoUrl()
             if (!url.isNullOrEmpty()) {
                 val downloaded = MsgTool.handleVideoPath(url)
                 if (!downloaded.isNullOrEmpty() && File(downloaded).exists()) {
@@ -753,70 +826,18 @@ class RepeatMsg : BaseSwitchHookItem() {
     private fun resolveLocalVideoFile(msgData: MsgData): String? {
         val elements = msgData.data.elements
         val videoElement = elements?.firstOrNull { it.videoElement != null }?.videoElement
-        val filterElement = elements?.firstOrNull { it.filterMsgElement != null }?.filterMsgElement
+        val filterElement = elements?.firstOrNull { hasFilterMsgElement(it) }?.let { getFilterMsgElement(it) }
         val candidates = ArrayList<String?>()
         candidates.add(videoElement?.filePath)
-        candidates.add(filterElement?.filePath)
+        candidates.add(getStringField(filterElement, "filePath"))
         val md5 = videoElement?.originVideoMd5?.takeIf { it.isNotEmpty() }
             ?: videoElement?.videoMd5?.takeIf { it.isNotEmpty() }
-            ?: filterElement?.videoMd5?.takeIf { it.isNotEmpty() }
+            ?: getStringField(filterElement, "videoMd5")?.takeIf { it.isNotEmpty() }
         if (!md5.isNullOrEmpty()) {
             candidates.add(msgData.getVideoPath(md5))
         }
-        candidates.addAll(msgData.videoList)
+        candidates.addAll(msgData.videoList.map { MsgData.toLocalPath(it) })
         return candidates.firstOrNull { !it.isNullOrEmpty() && File(it).exists() }
-    }
-
-    /**
-     * 同步等待视频在线播放地址，失败/超时返回 null。
-     * 回调代理必须由宿主 ClassLoader 定义，模块自己的实现类宿主 JNI 认不出，
-     * 异步回调阶段会在 native 层直接崩溃。
-     */
-    private fun requestVideoPlayUrl(contact: Any, msgId: Long, elementId: Long): String? {
-        return try {
-            val richMediaService = QQCurrentEnv.getRichMediaService() ?: return null
-            val hostCL = richMediaService.javaClass.classLoader
-            val codecClass = XposedHelpers.findClass(
-                "com.tencent.qqnt.kernel.nativeinterface.VideoCodecFormatType", hostCL
-            )
-            val rmParamsClass = XposedHelpers.findClass(
-                "com.tencent.qqnt.kernel.nativeinterface.RMReqExParams", hostCL
-            )
-            val callbackClass = XposedHelpers.findClass(
-                "com.tencent.qqnt.kernel.nativeinterface.IVideoPlayUrlCallback", hostCL
-            )
-            val codecH264 = codecClass.enumConstants?.firstOrNull {
-                (it as? Enum<*>)?.name == "KCODECFORMATH264"
-            } ?: codecClass.enumConstants?.get(0)
-            val rMReqExParams = XposedHelpers.newInstance(
-                rmParamsClass, arrayOf<Class<*>>(Integer.TYPE, Integer.TYPE), 1, 0
-            )
-
-            val latch = CountDownLatch(1)
-            var url: String? = null
-            val callback = Proxy.newProxyInstance(hostCL, arrayOf(callbackClass)) { _, m, args ->
-                if (m.name == "onResult") {
-                    val code = (args?.getOrNull(0) as? Int) ?: -1
-                    if (code == 0) url = extractVideoUrl(args?.getOrNull(2))
-                    latch.countDown()
-                }
-                null
-            }
-            val method = XposedHelpers.findMethodExact(
-                richMediaService.javaClass, "getVideoPlayUrlV2",
-                contact.javaClass, java.lang.Long.TYPE, java.lang.Long.TYPE,
-                codecClass, rmParamsClass, callbackClass
-            )
-            method.invoke(
-                richMediaService, contact, msgId, elementId,
-                codecH264, rMReqExParams, callback
-            )
-            latch.await(8, TimeUnit.SECONDS)
-            url
-        } catch (e: Throwable) {
-            LogUtils.e(TAG, "requestVideoPlayUrl error: " + e.message)
-            null
-        }
     }
 
     /** 轮询输出文件大小，连续 3 次（约 1.5s）不变即视为 ffmpeg 写完。 */
@@ -837,6 +858,38 @@ class RepeatMsg : BaseSwitchHookItem() {
         return file.exists() && file.length() > 0
     }
 
+    /**
+     * 反向艾特用的消息元素：原文里 atType != 0 的文本（@全体成员 / @别人）全部清掉，
+     * 其余元素（普通文本、图片、表情等）原样保留，再在最前面插入一个艾特对方的元素
+     * （真正的 at 元素，不是 [atUin=xxx] 文本）。
+     * 拿不到 uid / 昵称时返回 null，由调用方退回文本方式。
+     */
+    private fun buildReverseAtElements(
+        msgData: MsgData,
+        elements: List<MsgElement>
+    ): ArrayList<MsgElement>? {
+        val uin = msgData.userUin ?: return null
+        if (uin.isEmpty()) return null
+        val uid = runCatching { FriendTool.getUidFromUin(uin) }.getOrNull().orEmpty()
+        if (uid.isEmpty()) return null
+        val api = runCatching { MsgTool.getMsgUtilApi() }.getOrNull() ?: return null
+
+        val nick = runCatching {
+            ExtraTool.getCard(msgData.peerUin, uin)?.strNick ?: ""
+        }.getOrDefault("").ifEmpty { uid }
+
+        val out = ArrayList<MsgElement>()
+        // 新增的艾特元素放最前面
+        out.add(api.createAtTextElement(nick, uid, 2))
+        elements.forEach { element ->
+            // 只处理文本里的 @：@全体 / @别人整段丢掉；其他元素（文本、图片、表情等）原样保留
+            val text = element.textElement
+            if (text != null && text.atType != 0) return@forEach
+            out.add(element)
+        }
+        return out
+    }
+
     private fun performRepeat(msgRecord: MsgRecord) {
         val msgType = msgRecord.msgType
         val subMsgType = msgRecord.subMsgType
@@ -845,6 +898,19 @@ class RepeatMsg : BaseSwitchHookItem() {
         val refreshedElements = refreshMsgElements(msgType, elements)
 
         if (refreshedElements != null) {
+
+            // 反向复读：原消息里有 @ 时，去掉原来的 @ 改为艾特对方再复读
+            // 自己发的消息不反向艾特（艾特自己没意义），按普通复读处理
+            if (reverseAtEnabled()) {
+                val msgData = MsgData(msgRecord)
+                if (msgData.atList.isNotEmpty() && !isSelfMsg(msgData)) {
+                    val reverseElements = buildReverseAtElements(msgData, refreshedElements)
+                    if (reverseElements != null) {
+                        directSend(msgRecord, reverseElements)
+                        return
+                    }
+                }
+            }
 
             if (isNeedForward(msgType, subMsgType)) {
                 // LogUtils.d(TAG, "performRepeat forward: $msgRecord")
@@ -855,8 +921,15 @@ class RepeatMsg : BaseSwitchHookItem() {
         }
     }
 
+    /** 是否是自己发送的消息 */
+    private fun isSelfMsg(msgData: MsgData): Boolean {
+        if (msgData.sendType == 1) return true
+        val myUin = runCatching { QQCurrentEnv.getCurrentUin() }.getOrNull().orEmpty()
+        return myUin.isNotEmpty() && myUin == msgData.userUin
+    }
+
     private fun isNeedForward(msgType: Int, subMsgType: Int): Boolean {
-        return msgType == 3 || msgType == 7 || msgType == 19 || msgType == 10 || subMsgType == 3 || subMsgType == 4096 || subMsgType == 2
+        return msgType == 3 || msgType == 7 || msgType == 19 || msgType == 10 || msgType == 19 || msgType == 25 || subMsgType == 3 || subMsgType == 4096 || subMsgType == 2
     }
 
     private fun refreshMsgElements(msgType: Int, elements: ArrayList<MsgElement>?): ArrayList<MsgElement>? {
@@ -883,36 +956,25 @@ class RepeatMsg : BaseSwitchHookItem() {
     private fun directSend(msgRecord: MsgRecord, elements: ArrayList<MsgElement>) {
         val peerUid = msgRecord.peerUid ?: return
         val contact = MsgTool.makeContact(peerUid, msgRecord.chatType)
-        MsgTool.sendMsgInternal(contact, elements)
+        if (keepEffectEnabled()) {
+            // 带气泡、字体等特效的复读：沿用原消息的 msgAttrs
+            MsgTool.sendMsg(contact, elements, msgRecord.msgAttrs)
+        } else {
+            // 直接复读：不带原消息的气泡/字体等特效
+            MsgTool.sendMsgInternal(contact, elements)
+        }
     }
 
     private fun forwardSend(msgRecord: MsgRecord) {
         val peerUid = msgRecord.peerUid ?: return
         val contact = MsgTool.makeContact(peerUid, msgRecord.chatType)
-        MsgTool.forwardMsg(contact, msgRecord.msgId)
-    }
-
-    /**
-     * 沿继承链向上查找并读取字段值(含父类私有字段)。
-     * ReflectUtils.findField 不遍历父类，而 BaseService.service 等私有字段在父类上，
-     * 故此处单独实现。
-     */
-    private fun readFieldViaHierarchy(obj: Any?, fieldName: String): Any? {
-        if (obj == null) return null
-        var clazz: Class<*>? = obj.javaClass
-        while (clazz != null) {
-            try {
-                val field = clazz.getDeclaredField(fieldName)
-                field.isAccessible = true
-                return field.get(obj)
-            } catch (e: NoSuchFieldException) {
-                clazz = clazz.superclass
-            } catch (e: Throwable) {
-                LogUtils.e(TAG, "readFieldViaHierarchy($fieldName) error: ${e.message}")
-                return null
-            }
+        if (keepEffectEnabled()) {
+            // 带气泡、字体等特效的复读：沿用原消息的 msgAttrs
+            MsgTool.forwardMsg(contact, msgRecord.msgId, msgRecord.msgAttrs)
+        } else {
+            // 直接复读：不带原消息的气泡/字体等特效
+            MsgTool.forwardMsg(contact, msgRecord.msgId, null)
         }
-        return null
     }
 
     private fun isDoubleClick(): Boolean {

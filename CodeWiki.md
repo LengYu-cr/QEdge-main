@@ -63,7 +63,9 @@ QEdge/
 │       └── me/lengyu/qedge/
 │           ├── coldrain/                    # 冷雨机器人核心（21 功能策略 + 菜单 + 大肥鱼AI）
 │           │   ├── ColdRainCore.java / ColdRainFeature.java
-│           │   ├── ai/ColdRainAi.java       # 大肥鱼AI（触发/上下文/生图编排）
+│           │   ├── ai/ColdRainAi.java       # 大肥鱼AI（触发/上下文/生图编排/错误上报）
+│           │   ├── ai/McpServer.java        # 正向 MCP 服务端（零依赖 HTTP + JSON-RPC）
+│           │   ├── ai/McpWindow.kt          # MCP 常驻通知 + 悬浮球（吸附/图标裁剪）
 │           │   └── features/                # 各功能策略（At/群管/签到/天气/解析/...）
 │           ├── hook/                        # Hook 系统
 │           │   ├── XposedEntry.java / MainHook.java / UserData.java / HeartbeatManager.java
@@ -434,13 +436,14 @@ OnReceiveMsg.INSTANCE.registerListener(msgRecord -> { ... });
 
 #### 5.5.6 保活机制 `KeepAliveHook`
 
-**三种保活策略**（独立开关）：
+**两种保活策略**（独立开关）：
 
-| 策略    | 配置键                     | 说明                       |
-| ----- | ----------------------- | ------------------------ |
-| 像素悬浮窗 | `keep_alive_pixel`      | 1x1 像素 WindowManager 悬浮窗 |
-| 前台通知  | `keep_alive_foreground` | 常驻通知栏「QQ 正在后台运行」         |
-| 后台通知  | `keep_alive_background` | 常驻通知栏「QEdge 保活服务运行中」     |
+| 策略    | 配置键                     | 说明                                                        |
+| ----- | ----------------------- | --------------------------------------------------------- |
+| 悬浮球保活 | `keep_alive_pixel`      | 复用正向 MCP 悬浮球（[McpWindow.kt](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/coldrain/ai/McpWindow.kt)）驻留进程；MCP 悬浮窗开启时视为已开启，共用同一个球不会重复 |
+| 后台通知  | `keep_alive_background` | 常驻通知栏「QEdge 保活服务运行中」                                      |
+
+> 前台通知策略与 1×1 像素窗已删除（`keep_alive_foreground` 废弃）。悬浮球显隐由 `McpWindow` 统一判断：`MCP 运行中且悬浮窗开启` 或 `悬浮球保活开启` 即显示；点击提示文案随状态在「QEdge 保活中」/「QEdge MCP 运行中」间切换。
 
 **关键约束**：必须使用主线程 Looper 操作 WindowManager；通知每 3 秒重新下发（QQ 主界面 `onResume` 会触发 `NotificationManager.cancelAll()`）。
 
@@ -876,6 +879,42 @@ handleMessage(msgRecord)
 
 会话历史存 `冷雨Java/data/ai_history.json`（每会话最多 20 条），`/clear` 可清空。
 
+**错误上报**：`callAI` 不再吞异常，而是把失败原因写入 `ThreadLocal` 供 `runAgent` 转成回复文本。`friendlyError` 处理网络层（连接超时 / DNS 失败 / 连接被拒绝 / TLS 握手失败 / IO 异常），`httpErrorText` 按状态码给结论（400 参数或文本过长、401/403 Key 无效、402 余额不足、404 地址或模型不存在、413/422 文本过长、429 限流、5xx 服务端故障），再用 `extractErrorMessage` 从响应体挖 `error.message` 附在后面。静默场景（续话题定时器）同一错误 3 分钟限频，避免刷屏。
+
+### 7.9 正向 MCP 服务（McpServer / McpWindow）
+
+**定位**：模块自己在宿主进程内起一个 MCP 服务端，把大肥鱼的工具暴露给外部 AI 客户端（连接信息在面板「正向 MCP 服务」里，点击复制地址）。
+
+[McpServer.java](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/coldrain/ai/McpServer.java)——零依赖实现（`ServerSocket` + 手写 HTTP + `org.json`），协议为 JSON-RPC 2.0 / Streamable HTTP：
+
+| 项 | 说明 |
+|----|------|
+| 方法 | `initialize` / `ping` / `tools/list` / `tools/call` / `resources/list` / `prompts/list` |
+| 传输 | HTTP POST；通知类请求返回 202；GET 返回 405；带 CORS 头 |
+| 鉴权 | `Authorization: Bearer <token>` 或 `?token=`，token 为空则不校验 |
+| 工具来源 | `FunctionCalling.externalTools()` → `callExternalTool()`；外部调用经 `FunctionCalling.setExternalMaster(true)`（ThreadLocal）跳过消息上下文与管理员校验 |
+| 生命周期 | `ColdRainCore.init()` 末尾调 `sync()`；配置变更后再 `sync()` 重启监听 |
+
+[McpWindow.kt](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/coldrain/ai/McpWindow.kt)——常驻通知与悬浮球：
+
+- **通知**：channel `qedge_mcp_server`、ID `0x6903`，文案「大肥鱼 MCP 运行中 / 端口 x · 外部应用可连接」，每 6 秒补显（QQ `onResume` 会 `cancelAll`）。
+- **悬浮球**：`TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE | FLAG_LAYOUT_NO_LIMITS`，圆形图标（默认模块资源 `res/drawable/deepsleep.png`，自定义路径存 `ai_mcp_server_icon`，绘制时用 `BitmapShader` 圆形遮罩，无暗色底）。松手 3 秒无操作吸附到最近侧边，只露半个圆（左 `x=-w/2`、右 `x=screenW-w/2`）；点击吸附态先动画弹回完整圆形，再 Toast「QEdge MCP 运行中」（保活场景为「QEdge 保活中」），不复制地址。
+- **显隐统一**：`MCP 运行中 && 悬浮窗开关` 或 `悬浮球保活开关` → 显示同一个球，不会出现两个。
+- **图标选择**：`ActivityResultContracts.GetContent()` 选图；正方形直接裁 256×256，非正方形弹正方形裁剪框（单指拖动 + 双指缩放 1x～5x + 重置），确认后按可视区域裁剪，`Bitmap.compress` 在 `Dispatchers.IO` 落盘。
+- **权限**：缺「显示在其他应用上层」时 Toast 提醒（10 秒限一次），保存设置时跳 `ACTION_MANAGE_OVERLAY_PERMISSION`，`SettingActivity.onResume` 回来后再 `sync()`。
+
+**配置键**（`ColdRainConfig`）：
+
+| 键 | 说明 |
+|----|------|
+| `ai_mcp_server_enabled` | 服务总开关 |
+| `ai_mcp_server_port` | 监听端口，默认 8765 |
+| `ai_mcp_server_token` | 访问 token，空则不校验 |
+| `ai_mcp_server_notify` / `ai_mcp_server_window` | 常驻通知 / 悬浮窗开关（默认开） |
+| `ai_mcp_server_icon` | 自定义悬浮球图标绝对路径，空则用默认 |
+
+**连接预热**：`ColdRainAi.warmUpAsync()` 在初始化和打开供应商配置弹窗时后台探一次 `/models`（4s 超时，401 也算成功，且不 `disconnect()`），防止 DNS 返回多个 IP 时首个死 IP 等满 `connectTimeout` 造成首次请求十几秒才发出去。
+
 ***
 
 ## 8. 在线脚本插件系统
@@ -1009,7 +1048,7 @@ ui/
 
 头像 URL：`https://q.qlogo.cn/headimg_dl?dst_uin=<uin>&spec=100&img_type=png`，以 `ARGB_8888` 解码（见 [HomeScreen.kt#L347-L364](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/ui/pages/HomeScreen.kt#L347-L364)）；`UserInfoCard` 头像容器仅在头像未加载时铺底色、已加载时透明（见 [HomeUserCards.kt#L156-L188](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/ui/pages/home/HomeUserCards.kt#L156-L188)）。
 
-首页功能区（[HomeSettingsPage.kt](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/ui/pages/home/HomeSettingsPage.kt)）按卡片分组，顺序：电脑代挂(`hangup`) → QQ空间(`card_qzone`) → 聊天功能(`card_chat`) → 资料卡(`card_profile`) → 等级加速(`card_level`) → 应用保活(`card_keepalive`) → QQ净化(`card_purify`) → 基础配置(`card_system`) → 模块配置(`card_module_config`)。`card_module_config` 卡片（`ModuleConfigCard`，[HomeSettingsPage.kt#L748-L861](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/ui/pages/home/HomeSettingsPage.kt#L748-L861)）展示 DexKit 缓存 `已就绪 / 总数` 与逐条缺失项（缺失标红 `accentRed`、全部就绪 `accentGreen`），并提供「重建 DexKit 缓存」点击行，点击调用 `DexKitFinder.refind`。文案常量 `CARD_MODULE_CONFIG` / `REBUILD_DEXKIT_CACHE` 见 [HomeRowText.kt#L210-L216](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/ui/pages/home/HomeRowText.kt#L210-L216)。
+首页功能区（[HomeSettingsPage.kt](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/ui/pages/home/HomeSettingsPage.kt)）按卡片分组，顺序：QQ空间(`card_qzone`) → 聊天功能(`card_chat`) → 资料卡(`card_profile`) → 等级加速(`card_level`) → 应用保活(`card_keepalive`) → QQ净化(`card_purify`) → 基础配置(`card_system`) → 模块配置(`card_module_config`)。`card_module_config` 卡片（`ModuleConfigCard`，[HomeSettingsPage.kt#L748-L861](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/ui/pages/home/HomeSettingsPage.kt#L748-L861)）展示 DexKit 缓存 `已就绪 / 总数` 与逐条缺失项（缺失标红 `accentRed`、全部就绪 `accentGreen`），并提供「重建 DexKit 缓存」点击行，点击调用 `DexKitFinder.refind`。文案常量 `CARD_MODULE_CONFIG` / `REBUILD_DEXKIT_CACHE` 见 [HomeRowText.kt#L210-L216](file:///c:/Users/ASUS/AndroidStudioProjects/QEdge/app/src/main/java/me/lengyu/qedge/ui/pages/home/HomeRowText.kt#L210-L216)。
 
 ### 9.3 主入口
 
@@ -1181,7 +1220,7 @@ Hook `VipManager` 的 `isVip()`/`isVipValid()`/`isExpire()`/`isVipValidOrBalance
 ### 14.1 环境与目录
 
 - PHP 7.3+ / MySQL 5.7+ / MariaDB
-- 目录：`admin/`（管理后台）、`user/`（用户中心）、`api/`（REST API，JSON 返回）、`online_plugin/`（脚本平台前端）、`update/`（版本检查）、`heartbeat/`（心跳）、`Secluded/`（第三方 QQ 平台登录，供电脑代挂复用出码/验证接口）
+- 目录：`admin/`（管理后台）、`user/`（用户中心）、`api/`（REST API，JSON 返回）、`online_plugin/`（脚本平台前端）、`update/`（版本检查）、`heartbeat/`（心跳）、`Secluded/`（第三方 QQ 平台登录，出码/验证接口在此复用）
 
 ### 14.2 安全特性
 
@@ -1198,9 +1237,11 @@ Hook `VipManager` 的 `isVip()`/`isVipValid()`/`isExpire()`/`isVipValidOrBalance
 - `users` - 用户表（含 permission: user/admin）
 - `plugins` - 脚本表（plugin\_id, plugin\_name, version\_code, author, desc, download\_count, review\_status）
 - `plugin_reviews` / `feedback` / `sponsors` / `sessions` - 评论/反馈/赞助/Session
-- `hangup_users` - 电脑代挂表（`qq` PK、`mid`、`start_time`、`auto_online`、`last_fail`、`created_at`）
+- `hangup_users` - 电脑代挂表（`qq` PK、`mid`、`start_time`、`auto_online`、`last_fail`、`created_at`）；模块端入口已移除，服务端数据保留
 
-### 14.4 电脑代挂（QEdge/user/）
+### 14.4 电脑代挂（QEdge/user/，模块端入口已移除）
+
+> 模块首页「电脑代挂」卡片已下线，手机端不再提供入口；以下为服务端遗留能力说明。
 
 纯服务器端逻辑，复用主系统 `require.php` 的数据库连接与赞助判断（`users.is_sponsor` + `sponsor_users`），不占用手机端性能。文件均嵌于 `QEdge/user/`：
 

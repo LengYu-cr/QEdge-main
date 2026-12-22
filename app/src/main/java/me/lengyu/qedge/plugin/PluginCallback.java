@@ -8,6 +8,7 @@ import me.lengyu.qedge.hook.api.OnReceiveMsg;
 import me.lengyu.qedge.hook.api.OnSendMsg;
 import me.lengyu.qedge.hook.api.OnTroopJoin;
 import me.lengyu.qedge.hook.api.OnTroopQuit;
+import me.lengyu.qedge.hook.api.OnTroopJoinRequest;
 import me.lengyu.qedge.hook.api.OnTroopShutUp;
 import me.lengyu.qedge.hook.item.ImageSummary;
 import me.lengyu.qedge.plugin.bean.MsgData;
@@ -38,6 +39,7 @@ public class PluginCallback {
     private OnSendMsg.SendMsgListener sendMsgListener;
     private OnTroopJoin.TroopJoinListener troopJoinListener;
     private OnTroopQuit.TroopQuitListener troopQuitListener;
+    private OnTroopJoinRequest.TroopJoinRequestListener troopJoinRequestListener;
     private OnTroopShutUp.TroopShutUpListener troopShutUpListener;
     private OnPaiYiPai.PaiYiPaiListener paiYiPaiListener;
 
@@ -60,6 +62,11 @@ public class PluginCallback {
 
         troopQuitListener = (data) -> runOnBackground(
                 "quitGroup",
+                new Object[]{data}
+        );
+
+        troopJoinRequestListener = (data) -> runOnBackground(
+                "joinGroupRequest",
                 new Object[]{data}
         );
 
@@ -282,6 +289,7 @@ public class PluginCallback {
     public OnSendMsg.SendMsgListener getSendMsgListener() { return sendMsgListener; }
     public OnTroopJoin.TroopJoinListener getTroopJoinListener() { return troopJoinListener; }
     public OnTroopQuit.TroopQuitListener getTroopQuitListener() { return troopQuitListener; }
+    public OnTroopJoinRequest.TroopJoinRequestListener getTroopJoinRequestListener() { return troopJoinRequestListener; }
     public OnTroopShutUp.TroopShutUpListener getTroopShutUpListener() { return troopShutUpListener; }
     public OnPaiYiPai.PaiYiPaiListener getPaiYiPaiListener() { return paiYiPaiListener; }
 }

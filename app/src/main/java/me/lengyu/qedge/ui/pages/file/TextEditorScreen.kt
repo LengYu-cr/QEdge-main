@@ -54,6 +54,7 @@ import me.lengyu.qedge.ui.components.molecules.QEdgeTopBar
 import me.lengyu.qedge.ui.core.theme.Dimens
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.utils.LogUtils
+import me.lengyu.qedge.utils.Toasts
 import java.io.File
 
 @Composable
@@ -105,12 +106,12 @@ fun TextEditorScreen(
                 File(filePath).writeText(content.text, Charsets.UTF_8)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     isModified = false
-                    android.widget.Toast.makeText(context, "${fileName} 已保存", android.widget.Toast.LENGTH_SHORT).show()
+                    Toasts.toast("${fileName} 已保存")
                 }
             } catch (e: Exception) {
                 LogUtils.e(e)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    android.widget.Toast.makeText(context, "保存失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                    Toasts.toast("保存失败: ${e.message}")
                 }
             }
         }.start()

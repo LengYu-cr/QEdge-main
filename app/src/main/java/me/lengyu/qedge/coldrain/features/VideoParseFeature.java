@@ -16,6 +16,20 @@ import me.lengyu.qedge.utils.qq.MsgTool;
  */
 public class VideoParseFeature implements ColdRainFeature {
 
+    /** 单次解析超过这个数量就不再逐条发媒体，改为提示去网页手动解析，防止刷屏 */
+    private static final int MAX_MEDIA = 10;
+
+    private static final String ANALYZE_URL = "https://v.yuafeng.cn/analyze/";
+
+    private static boolean tooMany(int count) {
+        return count > MAX_MEDIA;
+    }
+
+    private static String tooManyTip(int count) {
+        return "\n内容较多（共 " + count + " 条），为避免刷屏未逐条发送，"
+            + "请用浏览器打开以下网址手动解析保存：\n" + ANALYZE_URL;
+    }
+
     @Override
     public boolean shouldHandle(MsgData msgData) {
         if (msgData.msg == null || msgData.msg.isEmpty()) return false;
@@ -27,7 +41,7 @@ public class VideoParseFeature implements ColdRainFeature {
         if (text.contains("https://qishui.douyin.com/s/")) return true;
         if (text.contains("https://www.douyin.com/user/")) return true;
         if (text.contains("https://v.kuaishou.com/")) return true;
-        if (text.contains("https://b23.tv/")) return true;
+        if (isBiliUrl(text)) return true;
         if (text.contains("https://pd.qq.com/s/")) return true;
         if (text.contains("https://mp.weixin.qq.com/s/")) return true;
         if (text.contains("https://s.viviv.com/")) return true;
@@ -116,12 +130,17 @@ public class VideoParseFeature implements ColdRainFeature {
                     String title = data1.getString("desc");
                     JSONObject count = data1.getJSONObject("count");
                     String author = data1.getJSONObject("author").getString("name");
-                    sendMsg(msgData, "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
+                    int imgCount = ttp.length();
+                    String base = "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
                         "\n喜欢数:" + count.getLong("like") + "\n评论数:" + count.getLong("comment") +
-                        "\n分享数:" + count.getLong("share") + "\n收藏数:" + count.getLong("collect") +
-                        "\n图集发送中...");
-                    for (int i = 0; i < ttp.length(); i++) {
-                        sendImg(msgData, ttp.getString(i));
+                        "\n分享数:" + count.getLong("share") + "\n收藏数:" + count.getLong("collect");
+                    if (tooMany(imgCount)) {
+                        sendMsg(msgData, base + tooManyTip(imgCount));
+                    } else {
+                        sendMsg(msgData, base + "\n图集发送中...");
+                        for (int i = 0; i < imgCount; i++) {
+                            sendImg(msgData, ttp.getString(i));
+                        }
                     }
                 } else if ("视频集合".equals(type)) {
                     String cover = data1.getString("cover");
@@ -129,12 +148,17 @@ public class VideoParseFeature implements ColdRainFeature {
                     JSONObject count = data1.getJSONObject("count");
                     String author = data1.getJSONObject("author").getString("name");
                     JSONArray ttp = data1.getJSONArray("videos");
-                    sendMsg(msgData, "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
+                    int vCount = ttp.length();
+                    String base = "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
                         "\n喜欢数:" + count.getLong("like") + "\n评论数:" + count.getLong("comment") +
-                        "\n分享数:" + count.getLong("share") + "\n收藏数:" + count.getLong("collect") +
-                        "\n视频集合发送中...(共" + ttp.length() + "个视频)");
-                    for (int i = 0; i < ttp.length(); i++) {
-                        sendVideo(msgData, ttp.getString(i));
+                        "\n分享数:" + count.getLong("share") + "\n收藏数:" + count.getLong("collect");
+                    if (tooMany(vCount)) {
+                        sendMsg(msgData, base + tooManyTip(vCount));
+                    } else {
+                        sendMsg(msgData, base + "\n视频集合发送中...(共" + vCount + "个视频)");
+                        for (int i = 0; i < vCount; i++) {
+                            sendVideo(msgData, ttp.getString(i));
+                        }
                     }
                 } else if ("视频集合 and 图集".equals(type)) {
                     String cover = data1.getString("cover");
@@ -145,18 +169,22 @@ public class VideoParseFeature implements ColdRainFeature {
                     JSONArray images = data1.optJSONArray("images");
                     int vCount = videos != null ? videos.length() : 0;
                     int iCount = images != null ? images.length() : 0;
-                    sendMsg(msgData, "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
+                    String base = "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
                         "\n喜欢数:" + count.getLong("like") + "\n评论数:" + count.getLong("comment") +
-                        "\n分享数:" + count.getLong("share") + "\n收藏数:" + count.getLong("collect") +
-                        "\n视频+图集发送中...(共" + vCount + "个视频," + iCount + "张图片)");
-                    if (videos != null) {
-                        for (int i = 0; i < videos.length(); i++) {
-                            sendVideo(msgData, videos.getString(i));
+                        "\n分享数:" + count.getLong("share") + "\n收藏数:" + count.getLong("collect");
+                    if (tooMany(vCount + iCount)) {
+                        sendMsg(msgData, base + tooManyTip(vCount + iCount));
+                    } else {
+                        sendMsg(msgData, base + "\n视频+图集发送中...(共" + vCount + "个视频," + iCount + "张图片)");
+                        if (videos != null) {
+                            for (int i = 0; i < videos.length(); i++) {
+                                sendVideo(msgData, videos.getString(i));
+                            }
                         }
-                    }
-                    if (images != null) {
-                        for (int i = 0; i < images.length(); i++) {
-                            sendImg(msgData, images.getString(i));
+                        if (images != null) {
+                            for (int i = 0; i < images.length(); i++) {
+                                sendImg(msgData, images.getString(i));
+                            }
                         }
                     }
                 } else if ("主页".equals(type)) {
@@ -248,12 +276,17 @@ public class VideoParseFeature implements ColdRainFeature {
                     String title = data1.getString("desc");
                     JSONObject count = data1.getJSONObject("count");
                     String author = data1.getJSONObject("author").getString("name");
-                    sendMsg(msgData, "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
+                    int imgCount = ttp.length();
+                    String base = "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
                         "\n喜欢数:" + count.getLong("like") + "\n评论数:" + count.getLong("comment") +
-                        "\n分享数:" + count.getLong("share") + "\n收藏数:" + count.getLong("collect") +
-                        "\n图集发送中...");
-                    for (int i = 0; i < ttp.length(); i++) {
-                        sendImg(msgData, ttp.getString(i));
+                        "\n分享数:" + count.getLong("share") + "\n收藏数:" + count.getLong("collect");
+                    if (tooMany(imgCount)) {
+                        sendMsg(msgData, base + tooManyTip(imgCount));
+                    } else {
+                        sendMsg(msgData, base + "\n图集发送中...");
+                        for (int i = 0; i < imgCount; i++) {
+                            sendImg(msgData, ttp.getString(i));
+                        }
                     }
                 }
             } else {
@@ -262,8 +295,8 @@ public class VideoParseFeature implements ColdRainFeature {
             return;
         }
 
-        if (text.contains("https://b23.tv/")) {
-            String msgs = fetchRedirectUrl(findRealUrl(text));
+        if (isBiliUrl(text)) {
+            String msgs = resolveBiliUrl(findRealUrl(text));
             try {
                 String url = HttpUtils.get("https://v.yuafeng.cn/api/blilibli_jx?url=" + urlEncode(msgs));
                 if (url == null || url.isEmpty()) {
@@ -271,35 +304,70 @@ public class VideoParseFeature implements ColdRainFeature {
                     return;
                 }
                 JSONObject json = new JSONObject(url);
-                String msg = json.getString("msg");
-                if ("获取成功".equals(msg)) {
-                    JSONObject data1 = json.getJSONObject("data");
+                String msg = json.optString("msg", "");
+                if (json.optInt("code", -1) == 0 || "获取成功".equals(msg)) {
+                    JSONObject data1 = json.optJSONObject("data");
+                    if (data1 == null) data1 = json;
                     String type = json.optString("type", "");
                     String cover = data1.optString("cover", "");
                     String title = data1.optString("title", "");
-                    String author = json.optJSONObject("author") != null
-                        ? json.getJSONObject("author").optString("name", "未知") : "未知";
-                    String publishTime = data1.optString("publish_time", "");
-                    if ("图集".equals(type)) {
-                        JSONArray images = data1.optJSONArray("images");
+                    JSONObject authorObj = data1.optJSONObject("author");
+                    if (authorObj == null) authorObj = json.optJSONObject("author");
+                    String author = authorObj != null ? authorObj.optString("name", "未知") : "未知";
+                    String publishTime = data1.optString("time", "");
+                    if (publishTime.isEmpty()) publishTime = data1.optString("publish_time", "");
+                    if (publishTime.isEmpty()) publishTime = data1.optString("ctime", "");
+                    JSONArray images = data1.optJSONArray("images");
+                    if (type.isEmpty()) {
+                        type = images != null && images.length() > 0 ? "图集" : "视频";
+                    }
+                    if ("图集".equals(type) || "图文".equals(type)) {
                         int imgCount = images != null ? images.length() : 0;
+                        String desc = data1.optString("desc", "");
+                        StringBuilder tagSb = new StringBuilder();
+                        JSONArray tagArray = data1.optJSONArray("tags");
+                        if (tagArray != null) {
+                            for (int t = 0; t < tagArray.length(); t++) {
+                                String tag = tagArray.optString(t, "");
+                                if (tag.isEmpty()) continue;
+                                if (tagSb.length() > 0) tagSb.append("、");
+                                tagSb.append(tag);
+                            }
+                        }
                         StringBuilder sb = new StringBuilder();
                         if (!cover.isEmpty()) sb.append("[pic=").append(cover).append("]\n");
                         sb.append("标题:").append(title).append("\n作者:").append(author);
                         if (!publishTime.isEmpty()) sb.append("\n发布时间:").append(publishTime);
-                        sb.append("\n图集发送中...(").append(imgCount).append("张图片)");
-                        sendMsg(msgData, sb.toString());
-                        if (images != null) {
-                            for (int i = 0; i < images.length(); i++) {
-                                sendImg(msgData, images.getString(i));
+                        if (tagSb.length() > 0) sb.append("\n标签:").append(tagSb);
+                        if (!desc.isEmpty()) sb.append("\n正文:").append(desc);
+                        if (imgCount == 0) {
+                            sendMsg(msgData, sb.toString());
+                        } else if (tooMany(imgCount)) {
+                            sendMsg(msgData, sb.append(tooManyTip(imgCount)).toString());
+                        } else {
+                            sb.append("\n图集发送中...(").append(imgCount).append("张图片)");
+                            sendMsg(msgData, sb.toString());
+                            if (images != null) {
+                                for (int i = 0; i < images.length(); i++) {
+                                    sendImg(msgData, images.getString(i));
+                                }
                             }
                         }
                     } else if ("视频".equals(type)) {
                         String video = data1.optString("video", "");
+                        if (video.isEmpty()) video = data1.optString("url", "");
+                        String duration = data1.optString("duration_format", "");
                         JSONArray pages = data1.optJSONArray("pages");
-                        String duration = "";
                         if (pages != null && pages.length() > 0) {
-                            duration = pages.getJSONObject(0).optString("duration_format", "");
+                            JSONObject firstPage = pages.optJSONObject(0);
+                            if (firstPage != null) {
+                                if (duration.isEmpty()) {
+                                    duration = firstPage.optString("duration_format", "");
+                                }
+                                if (video.isEmpty()) {
+                                    video = firstPage.optString("video_url", "");
+                                }
+                            }
                         }
                         StringBuilder sb = new StringBuilder();
                         if (!cover.isEmpty()) sb.append("[pic=").append(cover).append("]\n");
@@ -351,12 +419,17 @@ public class VideoParseFeature implements ColdRainFeature {
                     String title = data1.getString("desc");
                     JSONObject count = data1.getJSONObject("count");
                     String author = data1.getJSONObject("author").getString("name");
-                    sendMsg(msgData, "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
+                    int imgCount = ttp.length();
+                    String base = "[pic=" + cover + "]\n标题:" + title + "\n作者:" + author +
                         "\n喜欢数:" + count.getLong("like") + "\n评论数:" + count.getLong("comment") +
-                        "\n分享数:" + count.getLong("share") + "\n浏览数:" + count.getLong("view") +
-                        "\n图集发送中...");
-                    for (int i = 0; i < ttp.length(); i++) {
-                        sendImg(msgData, ttp.getString(i));
+                        "\n分享数:" + count.getLong("share") + "\n浏览数:" + count.getLong("view");
+                    if (tooMany(imgCount)) {
+                        sendMsg(msgData, base + tooManyTip(imgCount));
+                    } else {
+                        sendMsg(msgData, base + "\n图集发送中...");
+                        for (int i = 0; i < imgCount; i++) {
+                            sendImg(msgData, ttp.getString(i));
+                        }
                     }
                 }
             } else {
@@ -469,20 +542,24 @@ public class VideoParseFeature implements ColdRainFeature {
                             if (!lives.optString(i, "").isEmpty()) liveCount++;
                         }
                     }
-                    sb.append("\n图集发送中...(共").append(imgCount).append("张)");
-                    if (liveCount > 0) {
-                        sb.append("\n实况视频发送中...(共").append(liveCount).append("段)");
-                    }
-                    sendMsg(msgData, sb.toString());
-                    if (images != null) {
-                        for (int i = 0; i < images.length(); i++) {
-                            sendImg(msgData, images.getString(i));
+                    if (tooMany(imgCount + liveCount)) {
+                        sendMsg(msgData, sb.append(tooManyTip(imgCount + liveCount)).toString());
+                    } else {
+                        sb.append("\n图集发送中...(共").append(imgCount).append("张)");
+                        if (liveCount > 0) {
+                            sb.append("\n实况视频发送中...(共").append(liveCount).append("段)");
                         }
-                    }
-                    if (lives != null) {
-                        for (int i = 0; i < lives.length(); i++) {
-                            String live = lives.optString(i, "");
-                            if (!live.isEmpty()) sendVideo(msgData, live);
+                        sendMsg(msgData, sb.toString());
+                        if (images != null) {
+                            for (int i = 0; i < images.length(); i++) {
+                                sendImg(msgData, images.getString(i));
+                            }
+                        }
+                        if (lives != null) {
+                            for (int i = 0; i < lives.length(); i++) {
+                                String live = lives.optString(i, "");
+                                if (!live.isEmpty()) sendVideo(msgData, live);
+                            }
                         }
                     }
                 }
@@ -509,6 +586,10 @@ public class VideoParseFeature implements ColdRainFeature {
                 String desc = data1.getString("desc");
                 if ("视频".equals(type)) {
                     JSONArray ttp = data1.getJSONArray("video");
+                    if (tooMany(ttp.length())) {
+                        sendMsg(msgData, "标题:" + title + "\n文章内容:\n" + desc + tooManyTip(ttp.length()));
+                        return;
+                    }
                     sendMsg(msgData, "标题:" + title + "\n文章内容:\n" + desc);
                     if (ttp.length() > 1 || !ttp.getString(0).contains(".mp4")) {
                         StringBuilder sb = new StringBuilder("视频列表:\n");
@@ -521,6 +602,10 @@ public class VideoParseFeature implements ColdRainFeature {
                     }
                 } else if ("图集".equals(type)) {
                     JSONArray ttp = data1.getJSONArray("images");
+                    if (tooMany(ttp.length())) {
+                        sendMsg(msgData, "标题:" + title + "\n文章内容:\n" + desc + tooManyTip(ttp.length()));
+                        return;
+                    }
                     StringBuilder sb = new StringBuilder("图片来咯～");
                     for (int i = 0; i < ttp.length(); i++) {
                         sb.append("[pic=").append(ttp.getString(i)).append("]");
@@ -529,13 +614,18 @@ public class VideoParseFeature implements ColdRainFeature {
                     sendMsg(msgData, sb.toString());
                 } else if ("图集and视频".equals(type)) {
                     JSONArray ttp = data1.getJSONArray("images");
+                    JSONArray ttp2 = data1.getJSONArray("video");
+                    if (tooMany(ttp.length() + ttp2.length())) {
+                        sendMsg(msgData, "标题:" + title + "\n文章内容:\n" + desc
+                            + tooManyTip(ttp.length() + ttp2.length()));
+                        return;
+                    }
                     StringBuilder sb = new StringBuilder("图片来咯～");
                     for (int i = 0; i < ttp.length(); i++) {
                         sb.append("[pic=").append(ttp.getString(i)).append("]");
                     }
                     sb.append("标题:").append(title).append("\n文章内容:\n").append(desc);
                     sendMsg(msgData, sb.toString());
-                    JSONArray ttp2 = data1.getJSONArray("video");
                     if (ttp2.length() > 1 || !ttp2.getString(0).contains(".mp4")) {
                         StringBuilder sb2 = new StringBuilder("视频列表:\n");
                         for (int i = 0; i < ttp2.length(); i++) {
@@ -551,6 +641,33 @@ public class VideoParseFeature implements ColdRainFeature {
             }
             return;
         }
+    }
+
+    /** 哔哩哔哩：短链 bili2233.cn / b23.tv，以及视频 /video/、图文 /opus/、合集 /list/ 链接 */
+    private static boolean isBiliUrl(String text) {
+        return text.contains("b23.tv/") || text.contains("bili2233.")
+            || text.contains("bilibili.com/video/") || text.contains("bilibili.com/opus/")
+            || text.contains("bilibili.com/list/");
+    }
+
+    /** 短链需要跟随 302 拿到完整链接；已是完整链接则原样返回 */
+    private static String resolveBiliUrl(String urlStr) {
+        String current = urlStr;
+        for (int i = 0; i < 5; i++) {
+            if (current.contains("bilibili.com/video/") || current.contains("bilibili.com/opus/")
+                || current.contains("bilibili.com/list/")) {
+                return current;
+            }
+            String redirect = fetchRedirectUrl(current);
+            if (redirect == null || redirect.isEmpty()) return current;
+            try {
+                redirect = new java.net.URL(new java.net.URL(current), redirect).toString();
+            } catch (Exception ignored) {
+            }
+            if (redirect.equals(current)) return current;
+            current = redirect;
+        }
+        return current;
     }
 
     private static String findRealUrl(String text) {

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -80,6 +81,7 @@ import me.lengyu.qedge.ui.components.molecules.EmptyStateView
 import me.lengyu.qedge.ui.components.molecules.QEdgeTopBar
 import me.lengyu.qedge.R
 import me.lengyu.qedge.ui.pages.coldrain.ColdRainScreen
+import me.lengyu.qedge.ui.core.adaptive.ContentMaxWidth
 import me.lengyu.qedge.ui.core.theme.AccentBlue
 import me.lengyu.qedge.ui.core.theme.AccentGreen
 import me.lengyu.qedge.ui.core.theme.Dimens
@@ -88,13 +90,17 @@ import me.lengyu.qedge.ui.core.theme.ForcedDarkColors
 import me.lengyu.qedge.ui.core.theme.LocalQEdgeColors
 import androidx.compose.runtime.CompositionLocalProvider
 import me.lengyu.qedge.ui.pages.home.HomeCommentInputDialog
+import me.lengyu.qedge.ui.pages.home.HomeCopyArkDialog
 import me.lengyu.qedge.ui.pages.home.HomeCreatePluginDialog
 import me.lengyu.qedge.ui.pages.home.HomeEntrySelectDialog
 import me.lengyu.qedge.ui.pages.home.HomeImageSummaryDialog
 import me.lengyu.qedge.ui.pages.home.HomeImageRatioDialog
 import me.lengyu.qedge.ui.pages.home.HomeGlassBarSizeDialog
 import me.lengyu.qedge.ui.pages.home.HomeVoiceSpeedDialog
+import me.lengyu.qedge.ui.pages.home.HomeAiSuggestionDialog
+import me.lengyu.qedge.ui.pages.home.HomeRepeatModeDialog
 import me.lengyu.qedge.ui.pages.home.HomeWebJsAllowlistDialog
+import me.lengyu.qedge.ui.pages.home.HomeIceBreakDialog
 import me.lengyu.qedge.ui.pages.home.HomeQLogRedirectDialog
 import me.lengyu.qedge.ui.pages.home.HomeCheckinImageDialog
 import me.lengyu.qedge.ui.pages.home.HomeMoodScheduleDialog
@@ -102,6 +108,7 @@ import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.Toasts
+import me.lengyu.qedge.coldrain.ai.McpWindow
 import me.lengyu.qedge.plugin.view.ChatSettingLoader
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
 import me.lengyu.qedge.hook.item.LevelBoost
@@ -137,6 +144,8 @@ import me.lengyu.qedge.ui.pages.home.LocalHomeSearchQuery
 import me.lengyu.qedge.ui.pages.home.HomePageState
 import me.lengyu.qedge.ui.pages.home.JavaPluginsPage
 import me.lengyu.qedge.ui.pages.home.OnlinePluginItem
+import me.lengyu.qedge.ui.services.OnlinePluginListHelper
+import me.lengyu.qedge.ui.services.OnlinePluginSort
 import me.lengyu.qedge.ui.pages.home.HomeAdBanner
 import me.lengyu.qedge.ui.pages.home.SponsorCard
 import me.lengyu.qedge.ui.pages.home.UpdateLogCard
@@ -180,7 +189,10 @@ internal object BgImageCache {
             openStream()?.use {
                 BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
             }
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            // 老机型常见：URI 权限失效 / 大图解码 OOM / 文件被清理。
+            // 解码失败后面板会回落到正常主题（不再强制纯黑底），这里留一条线索便于排查。
+            LogUtils.w("BgImageCache", "背景图解码失败: $imageUri (${e.message})")
             null
         }
         cachedUri = imageUri
@@ -206,7 +218,9 @@ fun HomeScreen(
     onDownloadClick: (OnlinePluginItem) -> Unit,
     onDocClick: () -> Unit,
     onFileManagerClick: () -> Unit,
+    onDataRestoreClick: () -> Unit = onFileManagerClick,
     onColdRainClick: () -> Unit,
+    onFriendManagerClick: () -> Unit = {},
     initialTab: Int = 0,
     onTabChange: (Int) -> Unit = {}
 ) {
@@ -214,6 +228,10 @@ fun HomeScreen(
     var selectedTab by remember { mutableIntStateOf(initialTab) }
 
     var onlinePlugins by remember { mutableStateOf<List<OnlinePluginItem>>(emptyList()) }
+    // 服务端返回的完整列表；搜索（含拼音）与排序都在本地基于它完成
+    var allOnlinePlugins by remember { mutableStateOf<List<OnlinePluginItem>>(emptyList()) }
+    var onlineSortMode by remember { mutableStateOf(OnlinePluginSort.DEFAULT) }
+    var aiSuggestionItem by remember { mutableStateOf<OnlinePluginItem?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
@@ -231,11 +249,25 @@ fun HomeScreen(
     var videoToBubble by remember { mutableStateOf(ModuleConfig.getBoolean("video_to_bubble", false)) }
     var antiPokeDelay by remember { mutableStateOf(ModuleConfig.getBoolean("anti_poke_delay", false)) }
     var preventRecall by remember { mutableStateOf(ModuleConfig.getBoolean("prevent_recall", false)) }
+    var chatHistoryMediaSave by remember { mutableStateOf(ModuleConfig.getBoolean("chat_history_media_save", false)) }
+    var anonymousFileReceive by remember { mutableStateOf(ModuleConfig.getBoolean("anonymous_file_receive", false)) }
     var multiSelectRecall by remember { mutableStateOf(ModuleConfig.getBoolean("multi_select_recall", false)) }
     var copyArkMessage by remember { mutableStateOf(ModuleConfig.getBoolean("copy_ark_message", false)) }
+    var copyArkText by remember { mutableStateOf(ModuleConfig.getString("copy_ark_message_text", "长按复制卡片")) }
+    var copyArkColor by remember { mutableIntStateOf(ModuleConfig.getInt("copy_ark_message_color", 0xFF69F0AE.toInt())) }
+    var showCopyArkDialog by remember { mutableStateOf(false) }
     var longClickSendCard by remember { mutableStateOf(ModuleConfig.getBoolean("long_click_send_card", false)) }
     var repeatMsg by remember { mutableStateOf(ModuleConfig.getBoolean("repeat_msg", false)) }
     var repeatMsgIcon by remember { mutableStateOf(ModuleConfig.getString("repeat_msg_icon", "")) }
+    var repeatKeepEffect by remember {
+        mutableStateOf(ModuleConfig.getBoolean("repeat_msg_keep_effect", true))
+    }
+    // 1 = QQ 原生（仅走 P1，默认）；2 = 增强（P1 + 兜底，特殊消息也显示）
+    var repeatMsgMode by remember { mutableStateOf(ModuleConfig.getInt("repeat_msg_mode", 1)) }
+    var showRepeatModeDialog by remember { mutableStateOf(false) }
+    var reverseRepeat by remember { mutableStateOf(ModuleConfig.getBoolean("repeat_reverse_at", false)) }
+    var grayTipDelete by remember { mutableStateOf(ModuleConfig.getBoolean("gray_tip_delete", false)) }
+    var friendManage by remember { mutableStateOf(ModuleConfig.getBoolean("contacts_friend_manage", false)) }
     var imageSummaryEnabled by remember { mutableStateOf(ModuleConfig.getBoolean("image_summary", false)) }
     var imageSummaryMode by remember { mutableStateOf(ModuleConfig.getString("image_summary_mode", "text")) }
     var imageSummaryTips by remember { mutableStateOf(ModuleConfig.getString("image_summary_tips", "")) }
@@ -257,11 +289,17 @@ fun HomeScreen(
     var antiReport by remember { mutableStateOf(ModuleConfig.getBoolean("anti_report", false)) }
     var forceVip by remember { mutableStateOf(ModuleConfig.getBoolean("force_vip", false)) }
     var disableAIAvatar by remember { mutableStateOf(ModuleConfig.getBoolean("disable_ai_avatar", false)) }
+    var disableQmate by remember { mutableStateOf(ModuleConfig.getBoolean("disable_qmate", false)) }
+    var disableQbao by remember { mutableStateOf(ModuleConfig.getBoolean("disable_qbao", false)) }
     var hideVirtualAvatar by remember { mutableStateOf(ModuleConfig.getBoolean("hide_virtual_avatar", false)) }
     var hideSuperEmotion by remember { mutableStateOf(ModuleConfig.getBoolean("hide_super_emotion", false)) }
+    var hideEmoticonTail by remember { mutableStateOf(ModuleConfig.getBoolean("hide_emoticon_tail", false)) }
     var hideQmateTitleIcon by remember { mutableStateOf(ModuleConfig.getBoolean("hide_qmate_title_icon", false)) }
     var hideDressBeancurd by remember { mutableStateOf(ModuleConfig.getBoolean("hide_dress_beancurd", false)) }
     var hideAioPet by remember { mutableStateOf(ModuleConfig.getBoolean("hide_aio_pet", false)) }
+    var oneKeyVote by remember { mutableStateOf(ModuleConfig.getBoolean("one_key_vote", false)) }
+    var timProfileVote by remember { mutableStateOf(ModuleConfig.getBoolean("tim_profile_vote", false)) }
+    var timProfileRedesign by remember { mutableStateOf(ModuleConfig.getBoolean("tim_profile_redesign", false)) }
     var apk1AsApk by remember { mutableStateOf(ModuleConfig.getBoolean("apk1_as_apk", false)) }
     var glassBottomTabBar by remember { mutableStateOf(ModuleConfig.getBoolean("glass_bottom_tab_bar", false)) }
     var glassBarHeight by remember {
@@ -294,6 +332,24 @@ fun HomeScreen(
     var splitScreenScan by remember { mutableStateOf(ModuleConfig.getBoolean("split_screen_scan", false)) }
     var bypassProfileBan by remember { mutableStateOf(ModuleConfig.getBoolean("bypass_profile_ban", false)) }
     var removeAds by remember { mutableStateOf(ModuleConfig.getBoolean("remove_ads", false)) }
+    var simplifyDrawer by remember { mutableStateOf(ModuleConfig.getBoolean("simplify_drawer", false)) }
+    var qzoneFeedAdBlock by remember { mutableStateOf(ModuleConfig.getBoolean("qzone_feed_ad_block", false)) }
+    var guildFeedAdBlock by remember { mutableStateOf(ModuleConfig.getBoolean("guild_feed_ad_block", false)) }
+    var fakeWalletBalance by remember { mutableStateOf(ModuleConfig.getBoolean("fake_wallet_balance_enable", false)) }
+    var favShowQq by remember { mutableStateOf(ModuleConfig.getBoolean("fav_show_qq", false)) }
+    var favUnlockPreview by remember { mutableStateOf(ModuleConfig.getBoolean("fav_unlock_preview", false)) }
+    var favAudioExport by remember { mutableStateOf(ModuleConfig.getBoolean("fav_audio_export", false)) }
+    var favAudioSend by remember { mutableStateOf(ModuleConfig.getBoolean("fav_audio_send", false)) }
+    var blockIceBreakWelcome by remember {
+        mutableStateOf(ModuleConfig.getBoolean("block_icebreak_welcome", false))
+    }
+    var iceBreakOthersMode by remember {
+        mutableStateOf(ModuleConfig.getString("icebreak_others_mode", "hide"))
+    }
+    var iceBreakHideSelfCard by remember {
+        mutableStateOf(ModuleConfig.getBoolean("icebreak_hide_self_card", true))
+    }
+    var showIceBreakDialog by remember { mutableStateOf(false) }
     var forceModuleToast by remember { mutableStateOf(ModuleConfig.getBoolean("force_module_toast", false)) }
     var forceInputNoLimit by remember { mutableStateOf(ModuleConfig.getBoolean("force_input_no_limit", false)) }
     var forceFullScreenBtnShow by remember { mutableStateOf(ModuleConfig.getBoolean("force_fullscreen_btn_show", false)) }
@@ -303,62 +359,57 @@ fun HomeScreen(
     // 换图固定覆盖同一文件、uri 不变，靠版本号驱动 remember 重算并使缓存失效
     var bgImageVersion by remember { mutableIntStateOf(0) }
     val localContext = androidx.compose.ui.platform.LocalContext.current
-    val bgImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            // 相册授权是临时的，拷贝到模块数据目录后永久保存
-            Thread {
-                try {
-                    val file = java.io.File("${HostInfo.getModuleDataPath()}data", "bg_image.jpg")
-                    file.parentFile?.mkdirs()
-                    localContext.contentResolver.openInputStream(uri)?.use { input ->
-                        file.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    ModuleConfig.putBoolean("bg_image_enabled", true)
-                    ModuleConfig.putString("bg_image_uri", file.absolutePath)
-                    Toasts.toast("自定义背景已设置")
-                    // State 必须在主线程更新，且需使缓存失效 + 版本递增才能刷新显示
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        BgImageCache.invalidate()
-                        bgImageEnabled = true
-                        bgImageUri = file.absolutePath
-                        bgImageVersion++
-                    }
-                } catch (_: Throwable) {
+    val launchBgImagePick = rememberSystemFilePicker("image/*") { uri ->
+        // 授权是临时的，拷贝到模块数据目录后永久保存
+        Thread {
+            try {
+                val file = java.io.File("${HostInfo.getModuleDataPath()}data", "bg_image.jpg")
+                file.parentFile?.mkdirs()
+                localContext.contentResolver.openInputStream(uri)?.use { input ->
+                    file.outputStream().use { output -> input.copyTo(output) }
                 }
-            }.start()
-        }
+                ModuleConfig.putBoolean("bg_image_enabled", true)
+                ModuleConfig.putString("bg_image_uri", file.absolutePath)
+                Toasts.toast("自定义背景已设置")
+                // State 必须在主线程更新，且需使缓存失效 + 版本递增才能刷新显示
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    BgImageCache.invalidate()
+                    bgImageEnabled = true
+                    bgImageUri = file.absolutePath
+                    bgImageVersion++
+                }
+            } catch (_: Throwable) {
+            }
+        }.start()
     }
     // 复读按钮自定义图标：拷贝到模块数据目录永久保存；未选择（取消）则清空，恢复默认图标
-    val repeatMsgIconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            Thread {
-                try {
-                    val file = java.io.File("${HostInfo.getModuleDataPath()}data", "repeat_icon.img")
-                    file.parentFile?.mkdirs()
-                    localContext.contentResolver.openInputStream(uri)?.use { input ->
-                        file.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    ModuleConfig.putString("repeat_msg_icon", file.absolutePath)
-                    Toasts.toast("复读图标已设置")
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        repeatMsgIcon = file.absolutePath
-                    }
-                } catch (_: Throwable) {
+    val launchRepeatMsgIconPick = rememberSystemFilePicker("image/*") { uri ->
+        Thread {
+            try {
+                val file = java.io.File("${HostInfo.getModuleDataPath()}data", "repeat_icon.img")
+                file.parentFile?.mkdirs()
+                localContext.contentResolver.openInputStream(uri)?.use { input ->
+                    file.outputStream().use { output -> input.copyTo(output) }
                 }
-            }.start()
-        } else {
-            Thread { ModuleConfig.putString("repeat_msg_icon", "") }.start()
-            repeatMsgIcon = ""
-            Toasts.toast("未选择图片，已恢复默认图标")
-        }
+                ModuleConfig.putString("repeat_msg_icon", file.absolutePath)
+                Toasts.toast("复读图标已设置")
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    repeatMsgIcon = file.absolutePath
+                }
+            } catch (_: Throwable) {
+            }
+        }.start()
     }
     var timArkCardBypass by remember { mutableStateOf(ModuleConfig.getBoolean("tim_ark_card_bypass", true)) }
+    var timMineHideGameFarm by remember { mutableStateOf(ModuleConfig.getBoolean("tim_mine_hide_game_farm", true)) }
     var profileAutoLikeBack by remember { mutableStateOf(ModuleConfig.getBoolean("profile_auto_like_back", false)) }
     var qzoneCheckinEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_CHECKIN_ENABLED, false)) }
     var qzoneCheckinDeleteAfter by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_CHECKIN_DELETE_AFTER, false)) }
     var qzoneCheckinImage by remember { mutableStateOf(LevelBoost.getCheckinImage()) }
     var dailySignEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_DAILY_SIGN_ENABLED, false)) }
     var bigVipCheckinEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_BIGVIP_CHECKIN_ENABLED, false)) }
+    var welfareCheckinEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_WELFARE_CHECKIN_ENABLED, false)) }
+    var farmLoginEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_FARM_LOGIN_ENABLED, false)) }
     var levelBoostEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_LEVEL_BOOST_ENABLED, false)) }
     var spaceBrowseEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_SPACE_BROWSE_ENABLED, false)) }
     var moodEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(LevelBoost.SP_MOOD_ENABLED, false)) }
@@ -372,8 +423,7 @@ fun HomeScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showChatEntryDialog by remember { mutableStateOf(false) }
     var showMediaEntryDialog by remember { mutableStateOf(false) }
-    var keepAlivePixel by remember { mutableStateOf(ModuleConfig.getBoolean(KeepAliveHook.SP_PIXEL, false)) }
-    var keepAliveForeground by remember { mutableStateOf(ModuleConfig.getBoolean(KeepAliveHook.SP_FOREGROUND, false)) }
+    var keepAliveBall by remember { mutableStateOf(KeepAliveHook.isBallEnabled()) }
     var keepAliveBackground by remember { mutableStateOf(ModuleConfig.getBoolean(KeepAliveHook.SP_BACKGROUND, false)) }
     var chatSettingEntry by remember { mutableStateOf(ModuleConfig.getString("chat_setting_entry", "more_features")) }
     var mediaPanelEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(MediaPanelLoader.KEY_ENABLED, false)) }
@@ -410,16 +460,18 @@ fun HomeScreen(
         }
     }
 
+    fun applyOnlineFilter() {
+        val matched = allOnlinePlugins.filter { OnlinePluginListHelper.matches(it, searchQuery) }
+        onlinePlugins = OnlinePluginListHelper.sort(matched, onlineSortMode)
+    }
+
     fun loadOnlinePlugins() {
         isLoading = true
         errorMessage = ""
         ModuleScope.launchIOJava("OnlinePlugin") {
             try {
-                val urlString = if (searchQuery.isNotEmpty()) {
-                    "https://v.yuafeng.cn/QEdge/online_plugin/list.php?api=json&search=${java.net.URLEncoder.encode(searchQuery, "UTF-8")}"
-                } else {
-                    "https://v.yuafeng.cn/QEdge/online_plugin/list.php?api=json"
-                }
+                // 拉取完整列表：拼音搜索依赖宿主 PinyinUtils，服务端无法匹配，统一在本地过滤
+                val urlString = "https://v.yuafeng.cn/QEdge/online_plugin/list.php?api=json"
 
                 val url = java.net.URL(urlString)
                 val connection = url.openConnection() as java.net.HttpURLConnection
@@ -452,12 +504,19 @@ fun HomeScreen(
                                 uploadTime = item.getString("upload_time"),
                                 id = item.getInt("could_id"),
                                 description = item.optString("description", ""),
-                                type = if (item.optString("type", "java") == "js") "js" else "java"
+                                type = if (item.optString("type", "java") == "js") "js" else "java",
+                                aiSuggestion = item.optString("ai_suggestion", "")
                             )
                         )
                     }
+                    // 拼音索引在 IO 线程算好，搜索时不再重复调用宿主接口
+                    val indexed = plugins.map { p ->
+                        val (full, initials) = OnlinePluginListHelper.pinyinIndex(p.pluginName)
+                        p.copy(pinyinFull = full, pinyinInitials = initials)
+                    }
                     ModuleScope.postToMain {
-                        onlinePlugins = plugins
+                        allOnlinePlugins = indexed
+                        applyOnlineFilter()
                     }
                 } else {
                     ModuleScope.postToMain {
@@ -527,8 +586,10 @@ fun HomeScreen(
         label = "pageLift"
     )
 
-    // 有背景图时不分亮暗：整页固定走暗色玻璃风格；无背景图则跟随当前主题
-    val bgImageActive = bgImageEnabled && bgImageUri.isNotEmpty()
+    // 有背景图时不分亮暗：整页固定走暗色玻璃风格；无背景图则跟随当前主题。
+    // 必须确认图片「真的解码成功」才算生效：否则开关开着但图没读出来时，
+    // 只剩 ForcedDarkColors 的 #000000 纯黑底，页面上看起来就是整片全黑、内容几乎不可见。
+    val bgImageActive = bgImageEnabled && bgImageUri.isNotEmpty() && bgImageBitmap != null
     val effectiveColors = if (bgImageActive) ForcedDarkColors else colors
     // 弹窗配色：取主题原始亮暗，不套自定义背景的强制暗色（弹窗叠在背景图上不好看）
     val dialogColors = colors
@@ -542,7 +603,9 @@ fun HomeScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(effectiveColors.background)
+            .background(effectiveColors.background),
+        // 平板适配：宽屏时让主内容列（下方 Column）收窄后水平居中，两侧露出背景
+        contentAlignment = Alignment.TopCenter
     ) {
         CompositionLocalProvider(LocalQEdgeColors provides effectiveColors) {
         // 作用域内直接捕获 colors 的代码（底部渐隐遮罩等）同步走有效配色
@@ -558,7 +621,11 @@ fun HomeScreen(
         }
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                // 平板适配：主内容最宽 ContentMaxWidth 并由外层 Box 居中；
+                // 手机上可用宽度不足该值，fillMaxWidth 仍是满宽，布局与原来一致
+                .widthIn(max = ContentMaxWidth)
+                .fillMaxWidth()
+                .fillMaxHeight()
                 .windowInsetsPadding(WindowInsets.statusBars)
         ) {
             QEdgeTopBar(
@@ -691,13 +758,21 @@ fun HomeScreen(
                             videoToBubble = videoToBubble,
                             antiPokeDelay = antiPokeDelay,
                             timArkCardBypass = timArkCardBypass,
+                            timMineHideGameFarm = timMineHideGameFarm,
                             profileAutoLikeBack = profileAutoLikeBack,
                             preventRecall = preventRecall,
+                            chatHistoryMediaSave = chatHistoryMediaSave,
+                            anonymousFileReceive = anonymousFileReceive,
                             multiSelectRecall = multiSelectRecall,
                             copyArkMessage = copyArkMessage,
+                            copyArkText = copyArkText,
+                            copyArkColor = copyArkColor,
                             longClickSendCard = longClickSendCard,
                             repeatMsg = repeatMsg,
                             repeatMsgIcon = repeatMsgIcon,
+                            repeatKeepEffect = repeatKeepEffect,
+                            grayTipDelete = grayTipDelete,
+                            friendManage = friendManage,
                             emotionAiTag = emotionAiTag,
                             imageRatioEnabled = imageRatioEnabled,
                             imageRatioWidth = imageRatioWidth,
@@ -716,11 +791,17 @@ fun HomeScreen(
                             antiReport = antiReport,
                             forceVip = forceVip,
                             disableAIAvatar = disableAIAvatar,
+                            disableQmate = disableQmate,
+                            disableQbao = disableQbao,
                             hideVirtualAvatar = hideVirtualAvatar,
                             hideSuperEmotion = hideSuperEmotion,
+                            hideEmoticonTail = hideEmoticonTail,
                             hideQmateTitleIcon = hideQmateTitleIcon,
                             hideDressBeancurd = hideDressBeancurd,
                             hideAioPet = hideAioPet,
+                            oneKeyVote = oneKeyVote,
+                            timProfileVote = timProfileVote,
+                            timProfileRedesign = timProfileRedesign,
                             apk1AsApk = apk1AsApk,
                             glassBottomTabBar = glassBottomTabBar,
                             glassBarHeight = glassBarHeight,
@@ -737,6 +818,17 @@ fun HomeScreen(
                             splitScreenScan = splitScreenScan,
                             bypassProfileBan = bypassProfileBan,
                             removeAds = removeAds,
+                            simplifyDrawer = simplifyDrawer,
+                            qzoneFeedAdBlock = qzoneFeedAdBlock,
+                            guildFeedAdBlock = guildFeedAdBlock,
+                            fakeWalletBalance = fakeWalletBalance,
+                            favShowQq = favShowQq,
+                            favUnlockPreview = favUnlockPreview,
+                            favAudioExport = favAudioExport,
+                            favAudioSend = favAudioSend,
+                            blockIceBreakWelcome = blockIceBreakWelcome,
+                            iceBreakOthersMode = iceBreakOthersMode,
+                            iceBreakHideSelfCard = iceBreakHideSelfCard,
                             forceModuleToast = forceModuleToast,
                             forceInputNoLimit = forceInputNoLimit,
                             forceFullScreenBtnShow = forceFullScreenBtnShow,
@@ -748,14 +840,15 @@ fun HomeScreen(
                             qzoneCheckinImage = qzoneCheckinImage,
                             dailySignEnabled = dailySignEnabled,
                             bigVipCheckinEnabled = bigVipCheckinEnabled,
+                            welfareCheckinEnabled = welfareCheckinEnabled,
+                            farmLoginEnabled = farmLoginEnabled,
                             levelBoostEnabled = levelBoostEnabled,
                             spaceBrowseEnabled = spaceBrowseEnabled,
                             moodEnabled = moodEnabled,
                             moodDeleteAfter = moodDeleteAfter,
                             moodTime = moodTime,
                             moodText = moodText,
-                            keepAlivePixel = keepAlivePixel,
-                            keepAliveForeground = keepAliveForeground,
+                            keepAliveBall = keepAliveBall,
                             keepAliveBackground = keepAliveBackground,
                             chatSettingEntry = chatSettingEntry,
                             mediaPanelEnabled = mediaPanelEnabled,
@@ -803,6 +896,14 @@ fun HomeScreen(
                                 preventRecall = it
                                 Thread { ModuleConfig.putBoolean("prevent_recall", it) }.start()
                             },
+                            onChatHistoryMediaSaveToggle = {
+                                chatHistoryMediaSave = it
+                                Thread { ModuleConfig.putBoolean("chat_history_media_save", it) }.start()
+                            },
+                            onAnonymousFileReceiveToggle = {
+                                anonymousFileReceive = it
+                                Thread { ModuleConfig.putBoolean("anonymous_file_receive", it) }.start()
+                            },
                             onMultiSelectRecallToggle = {
                                 multiSelectRecall = it
                                 Thread { ModuleConfig.putBoolean("multi_select_recall", it) }.start()
@@ -811,6 +912,7 @@ fun HomeScreen(
                                 copyArkMessage = it
                                 Thread { ModuleConfig.putBoolean("copy_ark_message", it) }.start()
                             },
+                            onCopyArkConfigClick = { showCopyArkDialog = true },
                             onLongClickSendCardToggle = {
                                 longClickSendCard = it
                                 Thread { ModuleConfig.putBoolean("long_click_send_card", it) }.start()
@@ -820,10 +922,18 @@ fun HomeScreen(
                                 Thread { ModuleConfig.putBoolean("repeat_msg", it) }.start()
                             },
                             onRepeatMsgIconClick = {
-                                repeatMsgIconPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                launchRepeatMsgIconPick()
                             },
+                            onRepeatModeClick = { showRepeatModeDialog = true },
+                            onGrayTipDeleteToggle = {
+                                grayTipDelete = it
+                                Thread { ModuleConfig.putBoolean("gray_tip_delete", it) }.start()
+                            },
+                            onFriendManageToggle = {
+                                friendManage = it
+                                Thread { ModuleConfig.putBoolean("contacts_friend_manage", it) }.start()
+                            },
+                            onFriendManageClick = onFriendManagerClick,
                             onEmotionAiTagToggle = {
                                 emotionAiTag = it
                                 Thread { ModuleConfig.putBoolean("ai_emotion_tag", it) }.start()
@@ -878,6 +988,17 @@ fun HomeScreen(
                                 disableAIAvatar = it
                                 Thread { ModuleConfig.putBoolean("disable_ai_avatar", it) }.start()
                             },
+                            onDisableQmateToggle = {
+                                disableQmate = it
+                                Thread { ModuleConfig.putBoolean("disable_qmate", it) }.start()
+                                // 入口状态由 QQ 启动时缓存，开关后重启生效
+                                if (it) Toasts.toast("已开启，重启QQ后生效")
+                            },
+                            onDisableQbaoToggle = {
+                                disableQbao = it
+                                Thread { ModuleConfig.putBoolean("disable_qbao", it) }.start()
+                                if (it) Toasts.toast("已开启，重启QQ后生效")
+                            },
                             onHideVirtualAvatarToggle = {
                                 hideVirtualAvatar = it
                                 Thread { ModuleConfig.putBoolean("hide_virtual_avatar", it) }.start()
@@ -889,6 +1010,10 @@ fun HomeScreen(
                                 Thread { ModuleConfig.putBoolean("hide_super_emotion", it) }.start()
                                 // 钩子只在启动时按配置安装
                                 if (it) Toasts.toast("已开启，重启QQ后生效")
+                            },
+                            onHideEmoticonTailToggle = {
+                                hideEmoticonTail = it
+                                Thread { ModuleConfig.putBoolean("hide_emoticon_tail", it) }.start()
                             },
                             onHideQmateTitleIconToggle = {
                                 if (!HideQmateTitleIcon.isSupported()) {
@@ -911,6 +1036,18 @@ fun HomeScreen(
                                     hideAioPet = it
                                     Thread { ModuleConfig.putBoolean("hide_aio_pet", it) }.start()
                                 }
+                            },
+                            onOneKeyVoteToggle = {
+                                oneKeyVote = it
+                                Thread { ModuleConfig.putBoolean("one_key_vote", it) }.start()
+                            },
+                            onTimProfileVoteToggle = {
+                                timProfileVote = it
+                                Thread { ModuleConfig.putBoolean("tim_profile_vote", it) }.start()
+                            },
+                            onTimProfileRedesignToggle = {
+                                timProfileRedesign = it
+                                Thread { ModuleConfig.putBoolean("tim_profile_redesign", it) }.start()
                             },
                             onApk1AsApkToggle = {
                                 apk1AsApk = it
@@ -974,6 +1111,45 @@ fun HomeScreen(
                                 removeAds = it
                                 Thread { ModuleConfig.putBoolean("remove_ads", it) }.start()
                             },
+                            onSimplifyDrawerToggle = {
+                                simplifyDrawer = it
+                                Thread { ModuleConfig.putBoolean("simplify_drawer", it) }.start()
+                            },
+                            onQzoneFeedAdBlockToggle = {
+                                qzoneFeedAdBlock = it
+                                Thread { ModuleConfig.putBoolean("qzone_feed_ad_block", it) }.start()
+                            },
+                            onGuildFeedAdBlockToggle = {
+                                guildFeedAdBlock = it
+                                Thread { ModuleConfig.putBoolean("guild_feed_ad_block", it) }.start()
+                            },
+                            onFakeWalletBalanceToggle = {
+                                fakeWalletBalance = it
+                                Thread { ModuleConfig.putBoolean("fake_wallet_balance_enable", it) }.start()
+                            },
+                            onFavShowQqToggle = {
+                                favShowQq = it
+                                Thread { ModuleConfig.putBoolean("fav_show_qq", it) }.start()
+                            },
+                            onFavUnlockPreviewToggle = {
+                                favUnlockPreview = it
+                                Thread { ModuleConfig.putBoolean("fav_unlock_preview", it) }.start()
+                            },
+                            onFavAudioExportToggle = {
+                                favAudioExport = it
+                                Thread { ModuleConfig.putBoolean("fav_audio_export", it) }.start()
+                            },
+                            onFavAudioSendToggle = {
+                                favAudioSend = it
+                                Thread { ModuleConfig.putBoolean("fav_audio_send", it) }.start()
+                            },
+                            onBlockIceBreakWelcomeToggle = {
+                                blockIceBreakWelcome = it
+                                Thread { ModuleConfig.putBoolean("block_icebreak_welcome", it) }.start()
+                                // 钩子只在 QQ 启动时按开关安装
+                                if (it) Toasts.toast("已开启，重启QQ后生效")
+                            },
+                            onIceBreakConfigClick = { showIceBreakDialog = true },
                             onForceModuleToastToggle = {
                                 forceModuleToast = it
                                 Thread { ModuleConfig.putBoolean("force_module_toast", it) }.start()
@@ -1001,9 +1177,7 @@ fun HomeScreen(
                                             ModuleConfig.putBoolean("bg_image_enabled", true)
                                         }.start()
                                     } else {
-                                        bgImagePicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
+                                        launchBgImagePick()
                                     }
                                 } else {
                                     bgImageEnabled = false
@@ -1011,15 +1185,18 @@ fun HomeScreen(
                                 }
                             },
                             onBgImagePickClick = {
-                                bgImagePicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                launchBgImagePick()
                             },
                             onTimArkCardBypassToggle = {
                                 timArkCardBypass = it
                                 Thread { ModuleConfig.putBoolean("tim_ark_card_bypass", it) }.start()
                                 // 钩子只在启动时按配置安装，开启后需重启才生效
                                 if (it) Toasts.toast("已开启，重启QQ后生效")
+                            },
+                            onTimMineHideGameFarmToggle = {
+                                timMineHideGameFarm = it
+                                Thread { ModuleConfig.putBoolean("tim_mine_hide_game_farm", it) }.start()
+                                Toasts.toast(if (it) "已开启，重新进入「我的」页生效" else "已关闭，重新进入「我的」页生效")
                             },
                             onProfileAutoLikeBackToggle = {
                                 profileAutoLikeBack = it
@@ -1042,6 +1219,14 @@ fun HomeScreen(
                                 bigVipCheckinEnabled = it
                                 Thread { ModuleConfig.putBoolean(LevelBoost.SP_BIGVIP_CHECKIN_ENABLED, it) }.start()
                             },
+                            onWelfareCheckinToggle = {
+                                welfareCheckinEnabled = it
+                                Thread { ModuleConfig.putBoolean(LevelBoost.SP_WELFARE_CHECKIN_ENABLED, it) }.start()
+                            },
+                            onFarmLoginToggle = {
+                                farmLoginEnabled = it
+                                Thread { ModuleConfig.putBoolean(LevelBoost.SP_FARM_LOGIN_ENABLED, it) }.start()
+                            },
                             onLevelBoostToggle = {
                                 levelBoostEnabled = it
                                 Thread { ModuleConfig.putBoolean(LevelBoost.SP_LEVEL_BOOST_ENABLED, it) }.start()
@@ -1059,17 +1244,11 @@ fun HomeScreen(
                                 Thread { ModuleConfig.putBoolean(LevelBoost.SP_MOOD_DELETE_AFTER, it) }.start()
                             },
                             onMoodConfigClick = { showMoodConfigDialog = true },
-                            onKeepAlivePixelToggle = {
-                                keepAlivePixel = it
+                            onKeepAliveBallToggle = {
+                                keepAliveBall = it
                                 Thread {
-                                    ModuleConfig.putBoolean(KeepAliveHook.SP_PIXEL, it)
-                                    KeepAliveHook.refresh()
-                                }.start()
-                            },
-                            onKeepAliveForegroundToggle = {
-                                keepAliveForeground = it
-                                Thread {
-                                    ModuleConfig.putBoolean(KeepAliveHook.SP_FOREGROUND, it)
+                                    // 与 MCP 悬浮窗共用同一个开关，两个配置一起写并立即刷新
+                                    McpWindow.setWindowEnabled(it)
                                     KeepAliveHook.refresh()
                                 }.start()
                             },
@@ -1098,7 +1277,8 @@ fun HomeScreen(
                                 mediaPanelEntry = newValue
                                 Thread { ModuleConfig.putString("media_panel_entry", newValue) }.start()
                             },
-                            onMediaPanelEntryClick = { showMediaEntryDialog = true }
+                            onMediaPanelEntryClick = { showMediaEntryDialog = true },
+                            onDataRestoreClick = onDataRestoreClick
                         )
                     )
                     }
@@ -1113,9 +1293,12 @@ fun HomeScreen(
                         onDelete = onDelete,
                         onReload = onReload,
                         onUploadClick = onUploadClick,
-                        onSearchChange = { searchQuery = it; loadOnlinePlugins() },
+                        onSearchChange = { searchQuery = it; applyOnlineFilter() },
                         onRefresh = { loadOnlinePlugins() },
-                        onDownloadClick = onDownloadClick
+                        onDownloadClick = onDownloadClick,
+                        sortMode = onlineSortMode,
+                        onSortChange = { onlineSortMode = it; applyOnlineFilter() },
+                        onAiSuggestionClick = { aiSuggestionItem = it }
                     )
                     2 -> ColdRainScreen()
                     else -> EmptyStateView(message = "文件管理")
@@ -1155,6 +1338,22 @@ fun HomeScreen(
                 qzoneCommentText = text
                 showCommentDialog = false
                 Thread { ModuleConfig.putString("qzone_comment_text", text) }.start()
+            }
+        )
+
+        HomeCopyArkDialog(
+            show = showCopyArkDialog,
+            text = copyArkText,
+            color = copyArkColor,
+            onDismiss = { showCopyArkDialog = false },
+            onConfirm = { text, color ->
+                copyArkText = text
+                copyArkColor = color
+                showCopyArkDialog = false
+                Thread {
+                    ModuleConfig.putString("copy_ark_message_text", text)
+                    ModuleConfig.putInt("copy_ark_message_color", color)
+                }.start()
             }
         )
 
@@ -1218,6 +1417,12 @@ fun HomeScreen(
             }
         )
 
+        HomeAiSuggestionDialog(
+            show = aiSuggestionItem != null,
+            pluginName = aiSuggestionItem?.pluginName ?: "",
+            suggestion = aiSuggestionItem?.aiSuggestion ?: "",
+            onDismiss = { aiSuggestionItem = null }
+        )
         HomeVoiceSpeedDialog(
             show = showVoiceSpeedDialog,
             current = voiceSpeedValue,
@@ -1229,6 +1434,26 @@ fun HomeScreen(
             }
         )
 
+        HomeRepeatModeDialog(
+            show = showRepeatModeDialog,
+            keepEffect = repeatKeepEffect,
+            mode = repeatMsgMode,
+            reverseAt = reverseRepeat,
+            onDismiss = { showRepeatModeDialog = false },
+            onConfirm = { keep, mode, reverse ->
+                repeatKeepEffect = keep
+                repeatMsgMode = mode
+                reverseRepeat = reverse
+                showRepeatModeDialog = false
+                Thread {
+                    ModuleConfig.putBoolean("repeat_msg_keep_effect", keep)
+                    ModuleConfig.putInt("repeat_msg_mode", mode)
+                    ModuleConfig.putBoolean("repeat_reverse_at", reverse)
+                }.start()
+                Toasts.toast("已保存，重启 QQ 后生效")
+            }
+        )
+
         HomeWebJsAllowlistDialog(
             show = showWebJsAllowlistDialog,
             current = webJsAllowlistRules,
@@ -1237,6 +1462,22 @@ fun HomeScreen(
                 webJsAllowlistRules = rules
                 showWebJsAllowlistDialog = false
                 Thread { ModuleConfig.putString("web_js_allowlist_rules", rules) }.start()
+            }
+        )
+
+        HomeIceBreakDialog(
+            show = showIceBreakDialog,
+            othersMode = iceBreakOthersMode,
+            hideSelfCard = iceBreakHideSelfCard,
+            onDismiss = { showIceBreakDialog = false },
+            onConfirm = { mode, hideSelf ->
+                iceBreakOthersMode = mode
+                iceBreakHideSelfCard = hideSelf
+                showIceBreakDialog = false
+                Thread {
+                    ModuleConfig.putString("icebreak_others_mode", mode)
+                    ModuleConfig.putBoolean("icebreak_hide_self_card", hideSelf)
+                }.start()
             }
         )
 

@@ -72,39 +72,49 @@ public class Toasts {
 
     public static void showCustomToast(String message) {
         mainHandler.post(() -> {
-            Context context = getContext();
-            if (context == null) return;
-
-            boolean isDark = HostInfo.isDarkTheme();
-
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(isDark
-                    ? Color.argb(180, 40, 40, 42)
-                    : Color.argb(180, 255, 255, 255));
-            bg.setCornerRadius(24f);
-
-            TextView textView = new TextView(context);
-            textView.setText(message);
-            textView.setTextColor(isDark ? Color.WHITE : Color.BLACK);
-            textView.setTextSize(14f);
-            textView.setPadding(40, 24, 40, 24);
-            textView.setBackground(bg);
-            textView.setGravity(Gravity.CENTER);
-
-            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            params.gravity = Gravity.CENTER;
-            textView.setLayoutParams(params);
-
-            FrameLayout container = new FrameLayout(context);
-            container.addView(textView);
-
-            Toast toast = new Toast(context);
-            toast.setDuration(Toast.LENGTH_LONG);
-            toast.setView(container);
-            toast.show();
+            try {
+                showCustomToastNow(message);
+            } catch (Throwable e) {
+                // 宿主 Activity 已销毁时 Toast.show() 可能抛 BadTokenException，
+                // 这里兜住，别让一个提示把宿主搞崩
+                LogUtils.e(e);
+            }
         });
+    }
+
+    private static void showCustomToastNow(String message) {
+        Context context = getContext();
+        if (context == null) return;
+
+        boolean isDark = HostInfo.isDarkTheme();
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(isDark
+                ? Color.argb(180, 40, 40, 42)
+                : Color.argb(180, 255, 255, 255));
+        bg.setCornerRadius(24f);
+
+        TextView textView = new TextView(context);
+        textView.setText(message);
+        textView.setTextColor(isDark ? Color.WHITE : Color.BLACK);
+        textView.setTextSize(14f);
+        textView.setPadding(40, 24, 40, 24);
+        textView.setBackground(bg);
+        textView.setGravity(Gravity.CENTER);
+
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        params.gravity = Gravity.CENTER;
+        textView.setLayoutParams(params);
+
+        FrameLayout container = new FrameLayout(context);
+        container.addView(textView);
+
+        Toast toast = new Toast(context);
+        toast.setDuration(Toast.LENGTH_LONG);
+        toast.setView(container);
+        toast.show();
     }
 }

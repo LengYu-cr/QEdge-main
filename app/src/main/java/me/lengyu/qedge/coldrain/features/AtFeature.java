@@ -5,11 +5,17 @@ import me.lengyu.qedge.coldrain.ColdRainFeature;
 import me.lengyu.qedge.common.ModuleScope;
 import me.lengyu.qedge.plugin.bean.MsgData;
 import me.lengyu.qedge.utils.LogUtils;
+
+import java.util.regex.Pattern;
 /**
  * @Author 冷雨
  * @Description 艾特处理
  */
 public class AtFeature implements ColdRainFeature {
+
+    // shouldHandle 每条消息都会走，正则预编译避免重复 compile
+    private static final Pattern P_SET_AT_BAN = Pattern.compile("设置艾特禁言[0-9]+");
+    private static final Pattern P_SET_AT_ADMIN_BAN = Pattern.compile("设置艾特管家禁言[0-9]+");
 
     @Override
     public boolean shouldHandle(MsgData msgData) {
@@ -26,9 +32,9 @@ public class AtFeature implements ColdRainFeature {
         if (text.equals("关闭艾特管家禁言")) return true;
         if (text.startsWith("设置艾特回复")) return true;
         if (text.equals("查看艾特回复")) return true;
-        if (text.matches("设置艾特禁言[0-9]+")) return true;
+        if (P_SET_AT_BAN.matcher(text).matches()) return true;
         if (text.equals("查看艾特禁言")) return true;
-        if (text.matches("设置艾特管家禁言[0-9]+")) return true;
+        if (P_SET_AT_ADMIN_BAN.matcher(text).matches()) return true;
         if (text.equals("查看变量")) return true;
         
         // 被艾特时触发

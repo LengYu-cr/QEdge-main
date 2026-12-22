@@ -1793,7 +1793,7 @@ internal object JavaBridge {
             // 基本类型形参按 Java 重载三阶段打分：精确类型 > 数值拓宽 > 不可用。
             if (boxed == arg.javaClass) return 8
             val from = when (arg) {
-                is Char -> Character::class.javaObjectType
+                is Char -> Char::class.javaObjectType
                 is Number -> arg.javaClass
                 else -> null
             }
@@ -1836,7 +1836,7 @@ internal object JavaBridge {
             Float::class.javaObjectType,
             Double::class.javaObjectType,
         ),
-        Character::class.javaObjectType to listOf(
+        Char::class.javaObjectType to listOf(
             Int::class.javaObjectType,
             Long::class.javaObjectType,
             Float::class.javaObjectType,

@@ -12,13 +12,17 @@ import me.lengyu.qedge.hook.item.AntiPokeDelay;
 import me.lengyu.qedge.hook.item.AutoLikeBack;
 import me.lengyu.qedge.hook.item.KeepAliveHook;
 import me.lengyu.qedge.hook.item.LevelBoost;
+import me.lengyu.qedge.hook.item.MiniAppFarmLogin;
 import me.lengyu.qedge.hook.item.TimArkCardBypass;
+import me.lengyu.qedge.hook.item.TimMineFunctionHide;
+import me.lengyu.qedge.hook.item.SimplifyDrawer;
 import me.lengyu.qedge.hook.api.OnMenuBuild;
 import me.lengyu.qedge.hook.api.OnPaiYiPai;
 import me.lengyu.qedge.hook.api.OnQZonePush;
 import me.lengyu.qedge.hook.api.OnReceiveMsg;
 import me.lengyu.qedge.hook.api.OnSendMsg;
 import me.lengyu.qedge.hook.api.OnTroopJoin;
+import me.lengyu.qedge.hook.api.OnTroopJoinRequest;
 import me.lengyu.qedge.hook.api.OnTroopQuit;
 import me.lengyu.qedge.hook.api.OnTroopShutUp;
 import me.lengyu.qedge.hook.api.OnGetRKey;
@@ -39,6 +43,8 @@ import me.lengyu.qedge.utils.ModuleConfig;
 import me.lengyu.qedge.utils.qq.QQCurrentEnv;
 import me.lengyu.qedge.utils.ReflectUtils;
 import me.lengyu.qedge.hook.entry.QQSettingInject;
+import me.lengyu.qedge.hook.entry.QQSettingMeEntry;
+import me.lengyu.qedge.hook.entry.TimSettingMeEntry;
 import me.lengyu.qedge.coldrain.ColdRainCore;
 import me.lengyu.qedge.hook.item.RemoveLinkInfo;
 import me.lengyu.qedge.hook.item.PreventRecall;
@@ -46,6 +52,8 @@ import me.lengyu.qedge.hook.item.AntiQfixPatch;
 import me.lengyu.qedge.hook.item.AntiReport;
 import me.lengyu.qedge.hook.item.ForceVip;
 import me.lengyu.qedge.hook.item.DisableAIAvatar;
+import me.lengyu.qedge.hook.item.DisableQmate;
+import me.lengyu.qedge.hook.item.DisableQBao;
 import me.lengyu.qedge.hook.item.HideVirtualAvatar;
 import me.lengyu.qedge.hook.item.HideSuperEmotion;
 import me.lengyu.qedge.hook.item.HideQmateTitleIcon;
@@ -54,11 +62,24 @@ import me.lengyu.qedge.hook.item.DisableHomePullDown;
 import me.lengyu.qedge.hook.item.CopyArkMessage;
 import me.lengyu.qedge.hook.item.LongClickSendCard;
 import me.lengyu.qedge.hook.item.RepeatMsg;
+import me.lengyu.qedge.hook.item.GrayTipDelete;
+import me.lengyu.qedge.hook.item.ContactsFriendManage;
+import me.lengyu.qedge.hook.item.ChatHistoryMediaSave;
+import me.lengyu.qedge.hook.item.AnonymousFileReceive;
 import me.lengyu.qedge.hook.item.ImageSummary;
 import me.lengyu.qedge.hook.item.EmotionAiTag;
 import me.lengyu.qedge.hook.item.ImageRatioOverride;
 import me.lengyu.qedge.hook.item.RemoveRiskWebpageBlock;
 import me.lengyu.qedge.hook.item.RemoveAds;
+import me.lengyu.qedge.hook.item.QzoneFeedAdBlock;
+import me.lengyu.qedge.hook.item.BlockGuildFeedAd;
+import me.lengyu.qedge.hook.item.BlockRootDetect;
+import me.lengyu.qedge.hook.item.FakeWalletBalance;
+import me.lengyu.qedge.hook.item.FavShowQqNumber;
+import me.lengyu.qedge.hook.item.FavAudioExport;
+import me.lengyu.qedge.hook.item.FavAudioSend;
+import me.lengyu.qedge.hook.item.FavUnlockPreview;
+import me.lengyu.qedge.hook.item.BlockIceBreakWelcome;
 import me.lengyu.qedge.hook.item.VoiceSpeed;
 import me.lengyu.qedge.hook.item.QLogRedirect;
 import me.lengyu.qedge.hook.item.RemoveQrCodeCheck;
@@ -75,9 +96,14 @@ import me.lengyu.qedge.hook.item.WebJsBridgeAllowlist;
 import me.lengyu.qedge.hook.item.NativeEmotionDownload;
 import me.lengyu.qedge.hook.item.HideDressBeancurd;
 import me.lengyu.qedge.hook.item.HideAioPet;
+import me.lengyu.qedge.hook.item.HideEmoticonTail;
+import me.lengyu.qedge.hook.item.HideGroupVipBadge;
 import me.lengyu.qedge.hook.item.Apk1AsApk;
 import me.lengyu.qedge.hook.item.GlassBottomTabBar;
 import me.lengyu.qedge.hook.item.MultiSelectRecall;
+import me.lengyu.qedge.hook.item.OneKeyVote;
+import me.lengyu.qedge.hook.item.TimProfileCardVote;
+import me.lengyu.qedge.hook.item.TimProfileCardRedesign;
 import me.lengyu.qedge.hook.item.ProtoBufferInterceptor;
 
 import java.util.List;
@@ -89,11 +115,16 @@ public class MainHook {
 
     private static final AtomicBoolean initialized = new AtomicBoolean(false);
 
+    /** 注册表只填充一次：XposedEntry / DexKitFinder / MainHook 都会调用，避免重复跑几十次加锁注册 */
+    private static final AtomicBoolean hookItemsRegistered = new AtomicBoolean(false);
+
     public static void registerHookItems() {
+        if (!hookItemsRegistered.compareAndSet(false, true)) return;
         HookRegistry.register(OnGetRKey.INSTANCE);
         HookRegistry.register(OnReceiveMsg.INSTANCE);
         HookRegistry.register(OnSendMsg.INSTANCE);
         HookRegistry.register(OnTroopJoin.INSTANCE);
+        HookRegistry.register(OnTroopJoinRequest.INSTANCE);
         HookRegistry.register(OnTroopQuit.INSTANCE);
         HookRegistry.register(OnTroopShutUp.INSTANCE);
         HookRegistry.register(OnPaiYiPai.INSTANCE);
@@ -105,21 +136,39 @@ public class MainHook {
         HookRegistry.register(TransparentAvatar.INSTANCE);
         HookRegistry.register(VideoToBubble.INSTANCE);
         HookRegistry.register(TimArkCardBypass.INSTANCE);
+        HookRegistry.register(TimMineFunctionHide.INSTANCE);
         HookRegistry.register(AutoLikeBack.INSTANCE);
         HookRegistry.register(KeepAliveHook.INSTANCE);
         HookRegistry.register(LevelBoost.INSTANCE);
+        HookRegistry.register(MiniAppFarmLogin.INSTANCE);
         HookRegistry.register(QQPlusInject.INSTANCE);
         HookRegistry.register(RemoveLinkInfo.INSTANCE);
         HookRegistry.register(QQSettingInject.INSTANCE);
+        HookRegistry.register(QQSettingMeEntry.INSTANCE);
+        HookRegistry.register(TimSettingMeEntry.INSTANCE);
         HookRegistry.register(new PreventRecall());
         HookRegistry.register(new CopyArkMessage());
         HookRegistry.register(new LongClickSendCard());
         HookRegistry.register(new RepeatMsg());
+        HookRegistry.register(GrayTipDelete.INSTANCE);
+        HookRegistry.register(new ContactsFriendManage());
+        HookRegistry.register(ChatHistoryMediaSave.INSTANCE);
+        HookRegistry.register(AnonymousFileReceive.INSTANCE);
         HookRegistry.register(ImageSummary.INSTANCE);
         HookRegistry.register(EmotionAiTag.INSTANCE);
         HookRegistry.register(ImageRatioOverride.INSTANCE);
         HookRegistry.register(RemoveRiskWebpageBlock.INSTANCE);
         HookRegistry.register(RemoveAds.INSTANCE);
+        HookRegistry.register(SimplifyDrawer.INSTANCE);
+        HookRegistry.register(QzoneFeedAdBlock.INSTANCE);
+        HookRegistry.register(BlockGuildFeedAd.INSTANCE);
+        HookRegistry.register(BlockRootDetect.INSTANCE);
+        HookRegistry.register(FakeWalletBalance.INSTANCE);
+        HookRegistry.register(FavShowQqNumber.INSTANCE);
+        HookRegistry.register(FavUnlockPreview.INSTANCE);
+        HookRegistry.register(FavAudioExport.INSTANCE);
+        HookRegistry.register(FavAudioSend.INSTANCE);
+        HookRegistry.register(BlockIceBreakWelcome.INSTANCE);
         HookRegistry.register(VoiceSpeed.INSTANCE);
         HookRegistry.register(QLogRedirect.INSTANCE);
         HookRegistry.register(RemoveQrCodeCheck.INSTANCE);
@@ -129,8 +178,12 @@ public class MainHook {
         HookRegistry.register(AntiReport.INSTANCE);
         HookRegistry.register(ForceVip.INSTANCE);
         HookRegistry.register(DisableAIAvatar.INSTANCE);
+        HookRegistry.register(DisableQmate.INSTANCE);
+        HookRegistry.register(DisableQBao.INSTANCE);
         HookRegistry.register(HideVirtualAvatar.INSTANCE);
         HookRegistry.register(HideSuperEmotion.INSTANCE);
+        HookRegistry.register(HideEmoticonTail.INSTANCE);
+        HookRegistry.register(HideGroupVipBadge.INSTANCE);
         HookRegistry.register(HideQmateTitleIcon.INSTANCE);
         HookRegistry.register(DisableAioLeftSwipe.INSTANCE);
         HookRegistry.register(DisableHomePullDown.INSTANCE);
@@ -148,6 +201,9 @@ public class MainHook {
         HookRegistry.register(Apk1AsApk.INSTANCE);
         HookRegistry.register(GlassBottomTabBar.INSTANCE);
         HookRegistry.register(MultiSelectRecall.INSTANCE);
+        HookRegistry.register(OneKeyVote.INSTANCE);
+        HookRegistry.register(TimProfileCardVote.INSTANCE);
+        HookRegistry.register(TimProfileCardRedesign.INSTANCE);
         HookRegistry.register(ProtoBufferInterceptor.INSTANCE);
     }
 
@@ -166,6 +222,12 @@ public class MainHook {
         ModuleScope.launchIOJava("ConfigWarmup", () -> {
             try {
                 ModuleConfig.getString("qlog_redirect_mode", "off");
+            } catch (Throwable ignored) {
+            }
+            // 顺带清扫 config.dat 的历史垃圾（过期的每日标记、已下线功能的残留键），
+            // 放在后台线程做，避免首次读配置的线程上读盘解析
+            try {
+                ModuleConfig.pruneStaleConfig();
             } catch (Throwable ignored) {
             }
         });
@@ -378,25 +440,21 @@ public class MainHook {
 
     public static void processDataForCurrent(String tag) {
         List<BaseClickableHookItem> clickableHookItemList = HookRegistry.getHookItemsByClass(BaseClickableHookItem.class);
+        boolean init = "init".equals(tag);
+        boolean save = "save".equals(tag);
+        if (!init && !save) return;
         for (BaseClickableHookItem item : clickableHookItemList) {
-            if (item.isAvailable()) {
-                if ("init".equals(tag)) {
-                    try {
-                        java.lang.reflect.Method method = BaseClickableHookItem.class.getDeclaredMethod("initData");
-                        method.setAccessible(true);
-                        method.invoke(item);
-                    } catch (Throwable e) {
-                        LogUtils.e(e);
-                    }
-                } else if ("save".equals(tag)) {
-                    try {
-                        java.lang.reflect.Method method = BaseClickableHookItem.class.getDeclaredMethod("saveData");
-                        method.setAccessible(true);
-                        method.invoke(item);
-                    } catch (Throwable e) {
-                        LogUtils.e(e);
-                    }
+            if (!item.isAvailable()) continue;
+            try {
+                // 直接调用转发方法，不用反射（原先反射的是 BaseClickableHookItem，
+                // 而 initData/saveData 声明在 BaseSwitchHookItem，getDeclaredMethod 必抛异常）
+                if (init) {
+                    item.invokeInitData();
+                } else {
+                    item.invokeSaveData();
                 }
+            } catch (Throwable e) {
+                LogUtils.e(e);
             }
         }
     }

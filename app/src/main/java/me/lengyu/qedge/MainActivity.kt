@@ -3,7 +3,6 @@ package me.lengyu.qedge
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -35,6 +34,7 @@ import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.ui.pages.home.HomeUpdateStatus
 import me.lengyu.qedge.ui.pages.home.MainScreen
 import me.lengyu.qedge.utils.LogUtils
+import me.lengyu.qedge.utils.Toasts
 import org.json.JSONObject
 import java.lang.Runnable
 /**
@@ -63,9 +63,8 @@ class MainActivity : ComponentActivity() {
                 MainScreen(
                     versionName = BuildConfig.VERSION_NAME,
                     updateStatus = updateStatus,
-                    onQQGroupClick = { openUrl(QQ_GROUP_URL) },
                     onTGClick = { openUrl(TELEGRAM_URL) },
-                    onGithubClick = { openUrl(GITHUB_URL) },
+                    onOpenUrl = ::openUrl,
                     onUserBackendClick = { openUrl(USER_BACKEND_URL) },
                     onUpdateLogClick = ::showUpdateLogDialog,
                     onCheckUpdateClick = { checkUpdate(showToast = true) }
@@ -91,11 +90,7 @@ class MainActivity : ComponentActivity() {
                 if (json.getInt("code") != 200) {
                     updateStatus = HomeUpdateStatus.ERROR
                     if (showToast) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            json.optString("message", "检查更新失败"),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        Toasts.toast(json.optString("message", "检查更新失败"))
                     }
                     return@launch
                 }
@@ -114,7 +109,7 @@ class MainActivity : ComponentActivity() {
                 if (hasUpdate) {
                     showUpdateDialog()
                 } else if (showToast) {
-                    Toast.makeText(this@MainActivity, "已是最新版本", Toast.LENGTH_SHORT).show()
+                    Toasts.toast("已是最新版本")
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -122,11 +117,7 @@ class MainActivity : ComponentActivity() {
                 LogUtils.e(e)
                 updateStatus = HomeUpdateStatus.ERROR
                 if (showToast) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "检查更新失败: ${e.message}",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    Toasts.toast("检查更新失败: ${e.message}")
                 }
             }
         }
@@ -232,20 +223,20 @@ class MainActivity : ComponentActivity() {
         runCatching {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }.onFailure { error ->
-            Toast.makeText(this, "打开链接失败: ${error.message}", Toast.LENGTH_SHORT).show()
+            Toasts.toast("打开链接失败: ${error.message}")
         }
     }
 
     private fun launchQQ() {
         val launchIntent = packageManager.getLaunchIntentForPackage(QQ_PACKAGE_NAME)
         if (launchIntent == null) {
-            Toast.makeText(this, "未检测到 QQ", Toast.LENGTH_SHORT).show()
+            Toasts.toast("未检测到 QQ")
             return
         }
 
         runCatching { startActivity(launchIntent) }
             .onFailure { error ->
-                Toast.makeText(this, "启动 QQ 失败: ${error.message}", Toast.LENGTH_SHORT).show()
+                Toasts.toast("启动 QQ 失败: ${error.message}")
             }
     }
 
@@ -266,9 +257,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
-        const val QQ_GROUP_URL = "https://qm.qq.com/q/ElvGZvBrZC"
         const val TELEGRAM_URL = "https://t.me/QEdges"
-        const val GITHUB_URL = "https://github.com/LengYu-cr/QEdge-main"
         const val USER_BACKEND_URL = "https://v.yuafeng.cn/QEdge/user/index.php"
         const val QQ_PACKAGE_NAME = "com.tencent.mobileqq"
         const val UPDATE_CHECK_URL = "https://v.yuafeng.cn/QEdge/update/check.php"

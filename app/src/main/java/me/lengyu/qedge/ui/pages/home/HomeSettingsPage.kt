@@ -64,8 +64,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.lengyu.qedge.common.ModuleScope
 import me.lengyu.qedge.hook.item.HideQmateTitleIcon
+import me.lengyu.qedge.hook.item.BlockIceBreakWelcome
 import me.lengyu.qedge.hook.item.HideAioPet
+import me.lengyu.qedge.hook.item.SimplifyDrawer
+import me.lengyu.qedge.hook.entry.QQSettingMeEntry
+import me.lengyu.qedge.hook.item.HideGroupVipBadge
 import me.lengyu.qedge.ui.components.atoms.ActionButton
+import me.lengyu.qedge.ui.components.dialogs.ConfirmDialog
 import me.lengyu.qedge.ui.components.molecules.AnimatedListItem
 import me.lengyu.qedge.ui.components.molecules.EmptyStateView
 import me.lengyu.qedge.ui.components.molecules.QEdgeTopBar
@@ -89,6 +94,7 @@ import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.hook.item.ProtoBufferInterceptor
+import me.lengyu.qedge.hook.item.ZplanAvatarUpload
 import me.lengyu.qedge.utils.dexkit.DexKitCache
 import me.lengyu.qedge.utils.dexkit.DexKitFinder
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
@@ -96,6 +102,8 @@ import me.lengyu.qedge.plugin.view.ChatSettingLoader
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
 import me.lengyu.qedge.hook.item.LevelBoost
 import me.lengyu.qedge.hook.item.KeepAliveHook
+import me.lengyu.qedge.coldrain.ai.McpServer
+import me.lengyu.qedge.coldrain.ai.McpWindow
 import me.lengyu.qedge.hook.item.QLogRedirect
 import me.lengyu.qedge.hook.UserData
 import androidx.compose.foundation.text.BasicTextField
@@ -106,11 +114,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material3.CircularProgressIndicator
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.BitmapFactory
+import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipFile
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -135,6 +146,25 @@ internal fun HomePage(
         expandedCard = if (expandedCard == key) null else key
     }
 
+    // 等级加速任务完成状态：本地执行记录（每 2 秒刷新）+ 服务端任务列表（每 16 秒刷新）
+    // 两个来源任一为已完成就显示绿色，本地记录保证「模块跑完立刻显示已完成」
+    var levelLocalDone by remember { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+    var levelRemoteDone by remember { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+    val levelDone: (Int) -> Boolean = { id ->
+        levelLocalDone[id] == true || levelRemoteDone[id] == true
+    }
+    LaunchedEffect(Unit) {
+        var tick = 0
+        while (true) {
+            levelLocalDone = withContext(Dispatchers.IO) { LevelBoost.localTaskStatus() }
+            if (tick % 8 == 0) {
+                levelRemoteDone = withContext(Dispatchers.IO) { LevelBoost.queryTaskDone() }
+            }
+            tick++
+            delay(2_000)
+        }
+    }
+
     // 用 LazyColumn 替代 Column(verticalScroll)：首帧只组合可见的卡片，
     // 屏幕外的卡片滚动到才构建，避免首次进入时一次性布局全部卡片导致的卡顿。
     LazyColumn(
@@ -153,11 +183,6 @@ internal fun HomePage(
                     Text("没有找到相关功能", fontSize = 15.sp, color = colors.textSecondary)
                 }
             }
-        }
-
-        item(key = "hangup") {
-            if (!isCardVisibleForSearch(searchQuery, "hangup")) return@item
-            HangupEntryCard()
         }
 
         item(key = "card_qzone") {
@@ -258,7 +283,7 @@ internal fun HomePage(
                             val cm =
                                 copyCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("path", emotionSavePath))
-                            android.widget.Toast.makeText(copyCtx, "已复制保存路径", android.widget.Toast.LENGTH_SHORT).show()
+                            Toasts.toast("已复制保存路径")
                         } catch (e: Exception) {
                             LogUtils.e("HomeScreen", "copy save path error: ${e.message}")
                         }
@@ -304,6 +329,22 @@ internal fun HomePage(
                 SettingGap(12)
 
                 SettingSwitchItem(
+                    title = HomeRowText.CHAT_HISTORY_MEDIA_SAVE,
+                    checked = state.chatHistoryMediaSave,
+                    onCheckedChange = callbacks.onChatHistoryMediaSaveToggle
+                )
+
+                SettingGap(12)
+
+                SettingSwitchItem(
+                    title = HomeRowText.ANONYMOUS_FILE_RECEIVE,
+                    checked = state.anonymousFileReceive,
+                    onCheckedChange = callbacks.onAnonymousFileReceiveToggle
+                )
+
+                SettingGap(12)
+
+                SettingSwitchItem(
                     title = HomeRowText.MULTI_SELECT_RECALL,
                     checked = state.multiSelectRecall,
                     onCheckedChange = callbacks.onMultiSelectRecallToggle
@@ -313,8 +354,10 @@ internal fun HomePage(
 
                 SettingSwitchItem(
                     title = HomeRowText.COPY_ARK_MESSAGE,
+                    subtitle = "当前文案：${state.copyArkText}，点击设置文案与颜色",
                     checked = state.copyArkMessage,
-                    onCheckedChange = callbacks.onCopyArkMessageToggle
+                    onCheckedChange = callbacks.onCopyArkMessageToggle,
+                    onClick = callbacks.onCopyArkConfigClick
                 )
 
                 SettingGap(12)
@@ -336,6 +379,35 @@ internal fun HomePage(
                     checked = state.repeatMsg,
                     onCheckedChange = callbacks.onRepeatMsgToggle,
                     onClick = callbacks.onRepeatMsgIconClick
+                )
+
+                SettingGap(12)
+
+                SettingClickItem(
+                    title = HomeRowText.REPEAT_MODE,
+                    subtitle = if (state.repeatKeepEffect) {
+                        "当前：带气泡、字体等特效复读，点击切换"
+                    } else {
+                        "当前：直接复读（不带原消息气泡/字体特效），点击切换"
+                    },
+                    onClick = callbacks.onRepeatModeClick
+                )
+
+                SettingGap(12)
+
+                SettingSwitchItem(
+                    title = HomeRowText.GRAY_TIP_DELETE,
+                    checked = state.grayTipDelete,
+                    onCheckedChange = callbacks.onGrayTipDeleteToggle
+                )
+
+                SettingGap(12)
+
+                SettingSwitchItem(
+                    title = HomeRowText.FRIEND_MANAGE,
+                    checked = state.friendManage,
+                    onCheckedChange = callbacks.onFriendManageToggle,
+                    onClick = callbacks.onFriendManageClick
                 )
 
                 SettingGap(12)
@@ -456,11 +528,93 @@ internal fun HomePage(
 
                     SettingGap(12)
 
+                    // 头像上传全部依赖 QQ 自己的 transfile / zplan 服务，非 QQ 宿主（微信等）不显示
+                    if (HostInfo.isQQ) {
+                        // 动态头像：先弹预览窗，确认后再上传
+                        var showDynamicAvatarDialog by remember { mutableStateOf(false) }
+
+                        if (showDynamicAvatarDialog) {
+                            me.lengyu.qedge.ui.pages.home.HomeDynamicAvatarDialog(
+                                onDismiss = { showDynamicAvatarDialog = false },
+                                onConfirm = { uri, fit ->
+                                    showDynamicAvatarDialog = false
+                                    runCatching { ZplanAvatarUpload.uploadDynamic(uri, fit) }
+                                        .onFailure { Toasts.toast("上传失败：" + (it.message ?: "未知错误")) }
+                                }
+                            )
+                        }
+
+                        SettingClickItem(
+                            title = HomeRowText.ENABLE_DYNAMIC_AVATAR,
+                            subtitle = "选本地 APNG/图片，原样直投 transfile（fileType 22），服务端绑定动态头像",
+                            onClick = { showDynamicAvatarDialog = true }
+                        )
+
+                        SettingGap(12)
+
+                        // 旧 ZPlan 专用管线（保留备用）：requestUploadAvatar，服务端按账号灰度。先弹预览窗再上传
+                        // 普通 / 盾牌 / 圆形 三种形状合并在同一个弹窗里切换
+                        var showZplanDialog by remember { mutableStateOf(false) }
+
+                        if (showZplanDialog) {
+                            me.lengyu.qedge.ui.pages.home.HomeZplanAvatarDialog(
+                                onDismiss = { showZplanDialog = false },
+                                onConfirm = { uri, shape ->
+                                    showZplanDialog = false
+                                    runCatching {
+                                        when (shape) {
+                                            ZplanAvatarUpload.ZplanAvatarShape.CIRCLE -> ZplanAvatarUpload.uploadCircle(uri)
+                                            ZplanAvatarUpload.ZplanAvatarShape.SHIELD -> ZplanAvatarUpload.uploadBigShield(uri)
+                                            ZplanAvatarUpload.ZplanAvatarShape.NORMAL -> ZplanAvatarUpload.uploadZplan(uri)
+                                        }
+                                    }.onFailure { Toasts.toast("上传失败：" + (it.message ?: "未知错误")) }
+                                }
+                            )
+                        }
+
+                        SettingClickItem(
+                            title = HomeRowText.UPLOAD_ZPLAN_AVATAR,
+                            subtitle = "弹窗里切换：普通（原图直传）/ 盾牌（上方形下圆弧）/ 圆形，盾牌和圆形比普通头像大（÷0.85）。先预览再上传，开着头像挂件时失效",
+                            onClick = { showZplanDialog = true }
+                        )
+
+                        SettingGap(12)
+                    }
+
                     SettingSwitchItem(
                         title = HomeRowText.PROFILE_AUTO_LIKE_BACK,
                         checked = state.profileAutoLikeBack,
                         onCheckedChange = callbacks.onProfileAutoLikeBackToggle
                     )
+
+                    SettingGap(12)
+
+                    SettingSwitchItem(
+                        title = HomeRowText.ONE_KEY_VOTE,
+                        subtitle = "长按访客/资料卡点赞图标，自动点满今日赞；脚本点赞时不会触发",
+                        checked = state.oneKeyVote,
+                        onCheckedChange = callbacks.onOneKeyVoteToggle
+                    )
+
+                    if (HostInfo.isTIM) {
+                        SettingGap(12)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.TIM_PROFILE_VOTE,
+                            subtitle = "昵称后显示点赞图标：点击赞一次，长按赞满",
+                            checked = state.timProfileVote,
+                            onCheckedChange = callbacks.onTimProfileVoteToggle
+                        )
+
+                        SettingGap(12)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.TIM_PROFILE_REDESIGN,
+                            subtitle = "把TIM好友资料卡换成自定义简洁卡片页，补齐基础资料、账号互动和操作按钮",
+                            checked = state.timProfileRedesign,
+                            onCheckedChange = callbacks.onTimProfileRedesignToggle
+                        )
+                    }
                 }
             }
         }
@@ -487,7 +641,8 @@ internal fun HomePage(
                     SettingSwitchItem(
                         title = HomeRowText.QZONE_CHECKIN,
                         checked = state.qzoneCheckinEnabled,
-                        onCheckedChange = callbacks.onCheckinToggle
+                        onCheckedChange = callbacks.onCheckinToggle,
+                        status = levelDone(LevelBoost.TASK_ID_QZONE_CHECKIN)
                     )
 
                     SettingGap(12)
@@ -511,7 +666,8 @@ internal fun HomePage(
                     SettingSwitchItem(
                         title = HomeRowText.DAILY_SIGN,
                         checked = state.dailySignEnabled,
-                        onCheckedChange = callbacks.onDailySignToggle
+                        onCheckedChange = callbacks.onDailySignToggle,
+                        status = levelDone(LevelBoost.TASK_ID_DAILY_SIGN)
                     )
 
                     SettingGap(12)
@@ -519,7 +675,26 @@ internal fun HomePage(
                     SettingSwitchItem(
                         title = HomeRowText.BIG_VIP_CHECKIN,
                         checked = state.bigVipCheckinEnabled,
-                        onCheckedChange = callbacks.onBigVipCheckinToggle
+                        onCheckedChange = callbacks.onBigVipCheckinToggle,
+                        status = levelDone(LevelBoost.TASK_ID_BIG_VIP)
+                    )
+
+                    SettingGap(12)
+
+                    SettingSwitchItem(
+                        title = HomeRowText.WELFARE_CHECKIN,
+                        checked = state.welfareCheckinEnabled,
+                        onCheckedChange = callbacks.onWelfareCheckinToggle,
+                        status = levelDone(LevelBoost.TASK_ID_WELFARE)
+                    )
+
+                    SettingGap(12)
+
+                    SettingSwitchItem(
+                        title = HomeRowText.FARM_LOGIN,
+                        checked = state.farmLoginEnabled,
+                        onCheckedChange = callbacks.onFarmLoginToggle,
+                        status = levelDone(LevelBoost.TASK_ID_FARM_LOGIN)
                     )
 
                     SettingGap(12)
@@ -527,7 +702,8 @@ internal fun HomePage(
                     SettingSwitchItem(
                         title = HomeRowText.AUTO_ADD_FRIEND,
                         checked = state.levelBoostEnabled,
-                        onCheckedChange = callbacks.onLevelBoostToggle
+                        onCheckedChange = callbacks.onLevelBoostToggle,
+                        status = levelDone(LevelBoost.TASK_ID_ADD_FRIEND)
                     )
 
                     SettingGap(12)
@@ -535,7 +711,8 @@ internal fun HomePage(
                     SettingSwitchItem(
                         title = HomeRowText.SPACE_BROWSE,
                         checked = state.spaceBrowseEnabled,
-                        onCheckedChange = callbacks.onSpaceBrowseToggle
+                        onCheckedChange = callbacks.onSpaceBrowseToggle,
+                        status = levelDone(LevelBoost.TASK_ID_SPACE_BROWSE)
                     )
                 }
             }
@@ -560,18 +737,11 @@ internal fun HomePage(
                     HorizontalDivider(color = colors.textSecondary.copy(0.08f))
                     Spacer(modifier = Modifier.height(16.dp))
 
+                    // 与「大肥鱼 MCP → 悬浮窗」是同一个开关：哪边打开另一边都会是打开状态
                     SettingSwitchItem(
-                        title = HomeRowText.KEEP_ALIVE_PIXEL,
-                        checked = state.keepAlivePixel,
-                        onCheckedChange = callbacks.onKeepAlivePixelToggle
-                    )
-
-                    SettingGap(12)
-
-                    SettingSwitchItem(
-                        title = HomeRowText.KEEP_ALIVE_FOREGROUND,
-                        checked = state.keepAliveForeground,
-                        onCheckedChange = callbacks.onKeepAliveForegroundToggle
+                        title = HomeRowText.KEEP_ALIVE_BALL,
+                        checked = McpWindow.isWindowEnabled(),
+                        onCheckedChange = callbacks.onKeepAliveBallToggle
                     )
 
                     SettingGap(12)
@@ -606,11 +776,30 @@ internal fun HomePage(
                     HorizontalDivider(color = colors.textSecondary.copy(0.08f))
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    SettingSwitchItem(
-                        title = HomeRowText.DISABLE_AI_AVATAR,
-                        checked = state.disableAIAvatar,
-                        onCheckedChange = callbacks.onDisableAIAvatarToggle
-                    )
+                    // QQ秀/AI头像为 QQ 专属，TIM 没有该功能
+                    if (HostInfo.isQQ) {
+                        SettingSwitchItem(
+                            title = HomeRowText.DISABLE_AI_AVATAR,
+                            checked = state.disableAIAvatar,
+                            onCheckedChange = callbacks.onDisableAIAvatarToggle
+                        )
+
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.DISABLE_QBAO,
+                            checked = state.disableQbao,
+                            onCheckedChange = callbacks.onDisableQbaoToggle
+                        )
+
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.DISABLE_QMATE,
+                            checked = state.disableQmate,
+                            onCheckedChange = callbacks.onDisableQmateToggle
+                        )
+                    }
 
                     // 虚拟形象页签是 QQ 专属，TIM 没有该项
                     if (HostInfo.isQQ) {
@@ -630,6 +819,67 @@ internal fun HomePage(
                         checked = state.hideSuperEmotion,
                         onCheckedChange = callbacks.onHideSuperEmotionToggle
                     )
+
+                    // AI/超级表情尾标只在 QQ 上有
+                    if (HostInfo.isQQ) {
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.HIDE_EMOTICON_TAIL,
+                            checked = state.hideEmoticonTail,
+                            onCheckedChange = callbacks.onHideEmoticonTailToggle
+                        )
+
+                        // 群会员铭牌 / 群聊徽章：点击弹窗勾选要屏蔽的项
+                        SettingGap(4)
+                        var showBadgeDialog by remember { mutableStateOf(false) }
+                        var blockNameplate by remember {
+                            mutableStateOf(
+                                ModuleConfig.getBoolean(HideGroupVipBadge.KEY_NAMEPLATE, false)
+                            )
+                        }
+                        var blockBadge by remember {
+                            mutableStateOf(
+                                ModuleConfig.getBoolean(HideGroupVipBadge.KEY_BADGE, false)
+                            )
+                        }
+                        var blockGameIcon by remember {
+                            mutableStateOf(
+                                ModuleConfig.getBoolean(HideGroupVipBadge.KEY_GAME_ICON, false)
+                            )
+                        }
+                        var blockRecentNameplate by remember {
+                            mutableStateOf(
+                                ModuleConfig.getBoolean(HideGroupVipBadge.KEY_RECENT_NAMEPLATE, false)
+                            )
+                        }
+                        SettingClickItem(
+                            title = HomeRowText.HIDE_GROUP_VIP_BADGE,
+                            subtitle = badgeBlockSummary(
+                                blockNameplate, blockBadge, blockGameIcon, blockRecentNameplate
+                            ),
+                            onClick = { showBadgeDialog = true }
+                        )
+                        HomeBadgeBlockDialog(
+                            show = showBadgeDialog,
+                            onDismiss = { showBadgeDialog = false },
+                            onConfirm = { nameplate, badge, gameIcon, recentNameplate ->
+                                blockNameplate = nameplate
+                                blockBadge = badge
+                                blockGameIcon = gameIcon
+                                blockRecentNameplate = recentNameplate
+                                Thread {
+                                    ModuleConfig.putBoolean(HideGroupVipBadge.KEY_NAMEPLATE, nameplate)
+                                    ModuleConfig.putBoolean(HideGroupVipBadge.KEY_BADGE, badge)
+                                    ModuleConfig.putBoolean(HideGroupVipBadge.KEY_GAME_ICON, gameIcon)
+                                    ModuleConfig.putBoolean(
+                                        HideGroupVipBadge.KEY_RECENT_NAMEPLATE, recentNameplate
+                                    )
+                                }.start()
+                                showBadgeDialog = false
+                            }
+                        )
+                    }
 
                     // 合养秋秋人 / 装扮提示 / Q宠 都是 QQ 专属，TIM 没有这些功能
                     if (HostInfo.isQQ) {
@@ -672,13 +922,98 @@ internal fun HomePage(
                         onCheckedChange = callbacks.onApk1AsApkToggle
                     )
 
-                    SettingGap(4)
+                    // TIM 专属：隐藏「我的」页底部的游戏中心 / 经典农场
+                    if (HostInfo.isTIM) {
+                        SettingGap(4)
 
-                    SettingSwitchItem(
-                        title = HomeRowText.REMOVE_ADS,
-                        checked = state.removeAds,
-                        onCheckedChange = callbacks.onRemoveAdsToggle
-                    )
+                        SettingSwitchItem(
+                            title = HomeRowText.TIM_MINE_HIDE_GAME_FARM,
+                            checked = state.timMineHideGameFarm,
+                            onCheckedChange = callbacks.onTimMineHideGameFarmToggle
+                        )
+                    }
+
+                    // 广告/资料卡挂件为 QQ 专属，TIM 的广告结构不同
+                    if (HostInfo.isQQ) {
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.REMOVE_ADS,
+                            checked = state.removeAds,
+                            onCheckedChange = callbacks.onRemoveAdsToggle
+                        )
+                    }
+
+                    if (HostInfo.isQQ) {
+                        var showSimplifyDrawerDialog by remember { mutableStateOf(false) }
+                        var simplifyIds by remember { mutableStateOf(SimplifyDrawer.getRemoveIds()) }
+                        var hideQEdgeEntry by remember {
+                            mutableStateOf(ModuleConfig.getBoolean(QQSettingMeEntry.KEY_HIDE_ENTRY, false))
+                        }
+                        val simplifyCandidates = remember { SimplifyDrawer.candidateItems() }
+
+                        SettingGap(4)
+                        SettingSwitchItem(
+                            title = HomeRowText.SIMPLIFY_DRAWER,
+                            subtitle = simplifySummary(simplifyIds, simplifyCandidates, hideQEdgeEntry),
+                            checked = state.simplifyDrawer,
+                            onCheckedChange = {
+                                callbacks.onSimplifyDrawerToggle(it)
+                                Toasts.toast("已保存，重启QQ后生效")
+                            },
+                            onClick = { showSimplifyDrawerDialog = true }
+                        )
+                        HomeSimplifyDrawerDialog(
+                            show = showSimplifyDrawerDialog,
+                            onDismiss = { showSimplifyDrawerDialog = false },
+                            onSaved = {
+                                simplifyIds = it
+                                hideQEdgeEntry = ModuleConfig.getBoolean(QQSettingMeEntry.KEY_HIDE_ENTRY, false)
+                            }
+                        )
+                    }
+
+                    // 空间为 QQ 专属，TIM 没有空间信息流
+                    if (HostInfo.isQQ) {
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.QZONE_FEED_AD_BLOCK,
+                            checked = state.qzoneFeedAdBlock,
+                            onCheckedChange = callbacks.onQzoneFeedAdBlockToggle
+                        )
+
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.GUILD_FEED_AD_BLOCK,
+                            checked = state.guildFeedAdBlock,
+                            onCheckedChange = callbacks.onGuildFeedAdBlockToggle
+                        )
+                    }
+
+                    // 破冰欢迎为 QQ 专属，TIM 没有入群破冰链路
+                    if (HostInfo.isQQ) {
+                        SettingGap(4)
+
+                        val iceBreakSupported = HostInfo.versionCode >= 17048L
+                        SettingSwitchItem(
+                            title = HomeRowText.BLOCK_ICE_BREAK_WELCOME,
+                            subtitle = when {
+                                !iceBreakSupported -> "需要 QQ 9.3.90 及以上版本"
+                                state.iceBreakOthersMode == BlockIceBreakWelcome.MODE_HIDE ->
+                                    "他人入群：隐藏欢迎入口"
+                                state.iceBreakOthersMode == BlockIceBreakWelcome.MODE_NO_EXPAND ->
+                                    "他人入群：保留入口但不自动展开"
+                                else -> "他人入群：不处理"
+                            } + if (state.iceBreakHideSelfCard) " · 自己入群不弹卡" else "",
+                            checked = state.blockIceBreakWelcome,
+                            onCheckedChange = callbacks.onBlockIceBreakWelcomeToggle,
+                            onClick = callbacks.onIceBreakConfigClick,
+                            enabled = iceBreakSupported,
+                            unsupportedText = if (iceBreakSupported) null else "不支持"
+                        )
+                    }
 
                     SettingGap(4)
 
@@ -722,6 +1057,39 @@ internal fun HomePage(
         }
         }
 
+        item(key = "card_showoff") {
+        // 装逼功能：QQ 和 TIM 的钱包余额都支持
+        if (!HostInfo.isQQ && !HostInfo.isTIM) return@item
+        if (!isCardVisibleForSearch(searchQuery, "card_showoff")) return@item
+        val expanded = searching || expandedCard == "card_showoff"
+        CompositionLocalProvider(LocalHomeCardSearchText provides homeCardSearchText("card_showoff")) {
+        HomeAccordionCard(expanded = expanded, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                CardHeader(
+                    title = HomeRowText.CARD_SHOWOFF,
+                    expanded = expanded,
+                    onClick = { toggleCard("card_showoff") }
+                )
+
+                CollapsibleContent(expanded) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    HorizontalDivider(color = colors.textSecondary.copy(0.08f))
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    if (HostInfo.isQQ || HostInfo.isTIM) {
+                        SettingSwitchItem(
+                            title = HomeRowText.FAKE_WALLET_BALANCE,
+                            subtitle = "开启后长按钱包首页余额 / Q币区域设置显示数字",
+                            checked = state.fakeWalletBalance,
+                            onCheckedChange = callbacks.onFakeWalletBalanceToggle
+                        )
+                    }
+                }
+            }
+        }
+        }
+        }
+
         item(key = "card_system") {
         if (!isCardVisibleForSearch(searchQuery, "card_system")) return@item
         val expanded = searching || expandedCard == "card_system"
@@ -753,13 +1121,51 @@ internal fun HomePage(
                         onCheckedChange = callbacks.onAntiReportToggle
                     )
 
-                    SettingGap(4)
+                    // 超级会员为 QQ 专属，TIM 没有 VIP 体系
+                    if (HostInfo.isQQ) {
+                        SettingGap(4)
 
-                    SettingSwitchItem(
-                        title = HomeRowText.FORCE_VIP,
-                        checked = state.forceVip,
-                        onCheckedChange = callbacks.onForceVipToggle
-                    )
+                        SettingSwitchItem(
+                            title = HomeRowText.FORCE_VIP,
+                            checked = state.forceVip,
+                            onCheckedChange = callbacks.onForceVipToggle
+                        )
+                    }
+
+                    // 收藏显示QQ号：QQ 和 TIM（收藏插件）都支持
+                    if (HostInfo.isQQ || HostInfo.isTIM) {
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.FAV_SHOW_QQ,
+                            checked = state.favShowQq,
+                            onCheckedChange = callbacks.onFavShowQqToggle
+                        )
+
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.FAV_UNLOCK_PREVIEW,
+                            checked = state.favUnlockPreview,
+                            onCheckedChange = callbacks.onFavUnlockPreviewToggle
+                        )
+
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.FAV_AUDIO_EXPORT,
+                            checked = state.favAudioExport,
+                            onCheckedChange = callbacks.onFavAudioExportToggle
+                        )
+
+                        SettingGap(4)
+
+                        SettingSwitchItem(
+                            title = HomeRowText.FAV_AUDIO_SEND,
+                            checked = state.favAudioSend,
+                            onCheckedChange = callbacks.onFavAudioSendToggle
+                        )
+                    }
 
                     SettingGap(4)
 
@@ -769,13 +1175,16 @@ internal fun HomePage(
                         onCheckedChange = callbacks.onRemoveRiskWebpageToggle
                     )
 
-                    SettingGap(4)
+                    // 网页安全 OCR 检测为 QQ 专属，TIM 没有对应实现
+                    if (HostInfo.isQQ) {
+                        SettingGap(4)
 
-                    SettingSwitchItem(
-                        title = HomeRowText.DISABLE_WEB_SECURITY_CHECK,
-                        checked = state.disableWebSecurityCheck,
-                        onCheckedChange = callbacks.onDisableWebSecurityCheckToggle
-                    )
+                        SettingSwitchItem(
+                            title = HomeRowText.DISABLE_WEB_SECURITY_CHECK,
+                            checked = state.disableWebSecurityCheck,
+                            onCheckedChange = callbacks.onDisableWebSecurityCheckToggle
+                        )
+                    }
 
                     SettingGap(4)
 
@@ -853,23 +1262,6 @@ internal fun HomePage(
                     )
 
                     SettingGap(4)
-
-                    SettingSwitchItem(
-                        title = HomeRowText.BG_IMAGE,
-                        subtitle = when {
-                            state.bgImageEnabled && state.bgImageUri.isNotEmpty() ->
-                                "已选图片作为首页背景，点击重新选择"
-                            state.bgImageUri.isNotEmpty() ->
-                                "未开启，当前使用默认明暗主题，点击选择图片"
-                            else ->
-                                "开启后跳转相册选图作为背景，未选图时使用默认明暗主题"
-                        },
-                        checked = state.bgImageEnabled && state.bgImageUri.isNotEmpty(),
-                        onCheckedChange = callbacks.onBgImageToggle,
-                        onClick = callbacks.onBgImagePickClick
-                    )
-
-                    SettingGap(4)
                 }
             }
         }
@@ -901,6 +1293,7 @@ internal fun HomePage(
         }
     }
 }
+
 
 /**
  * 打开 mqqapi 链接。
@@ -1051,6 +1444,12 @@ private fun QuickActionsCard(expanded: Boolean, onToggle: () -> Unit) {
 /** 备份时跳过的 QEdge 根目录子文件夹：缓存、日志、临时文件、媒体文件 */
 private val BACKUP_EXCLUDED_DIRS = setOf("cache", "log", "temp", "media")
 
+/** 备份 zip 的保存目录：Documents/QQ */
+private fun backupTargetDir(): File = File(
+    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+    "QQ"
+)
+
 /**
  * 把模块数据目录（宿主外部数据目录下的 QEdge/）整体压缩为 zip，
  * 存到 Documents/QQ/ 下，返回生成的压缩包绝对路径。
@@ -1058,10 +1457,7 @@ private val BACKUP_EXCLUDED_DIRS = setOf("cache", "log", "temp", "media")
 private fun backupModuleData(): String {
     val source = File(QQCurrentEnv.getHostPath() + "QEdge/")
     if (!source.isDirectory) throw IllegalStateException("没有找到模块数据目录")
-    val targetDir = File(
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
-        "QQ"
-    )
+    val targetDir = backupTargetDir()
     if (!targetDir.exists() && !targetDir.mkdirs()) {
         throw IllegalStateException("创建备份目录失败")
     }
@@ -1201,6 +1597,32 @@ private fun ModuleConfigCard(
                     }
                 )
 
+                SettingGap(12)
+
+                SettingClickItem(
+                    title = HomeRowText.DATA_RESTORE,
+                    subtitle = "用系统文件管理器选择备份 zip，覆盖写回（不删除原有文件）",
+                    enabled = !backingUp,
+                    onClick = callbacks.onDataRestoreClick
+                )
+
+                SettingGap(12)
+
+                SettingSwitchItem(
+                    title = HomeRowText.BG_IMAGE,
+                    subtitle = when {
+                        state.bgImageEnabled && state.bgImageUri.isNotEmpty() ->
+                            "已选图片作为首页背景，点击重新选择"
+                        state.bgImageUri.isNotEmpty() ->
+                            "未开启，当前使用默认明暗主题，点击选择图片"
+                        else ->
+                            "开启后用系统文件管理器选图作为背景，未选图时使用默认明暗主题"
+                    },
+                    checked = state.bgImageEnabled && state.bgImageUri.isNotEmpty(),
+                    onCheckedChange = callbacks.onBgImageToggle,
+                    onClick = callbacks.onBgImagePickClick
+                )
+
                 SettingGap(20)
                 SettingGroupDivider()
                 SettingGap(16)
@@ -1241,4 +1663,31 @@ private fun ModuleConfigCard(
             }
         }
     }
+}
+
+/** 群铭牌/徽章屏蔽项的选择摘要 */
+private fun badgeBlockSummary(
+    nameplate: Boolean,
+    badge: Boolean,
+    gameIcon: Boolean,
+    recentNameplate: Boolean
+): String {
+    val items = ArrayList<String>(4)
+    if (nameplate) items.add("会员铭牌")
+    if (badge) items.add("群聊徽章")
+    if (gameIcon) items.add("游戏图标")
+    if (recentNameplate) items.add("会话列表铭牌")
+    return if (items.isEmpty()) "未屏蔽，点击选择" else "已屏蔽：${items.joinToString("、")}"
+}
+
+
+private fun simplifySummary(
+    ids: Set<String>,
+    candidates: List<Pair<String, String>>,
+    hideEntry: Boolean
+): String {
+    val names = ids.map { id -> candidates.firstOrNull { it.first == id }?.second ?: id }.toMutableList()
+    if (hideEntry) names.add(0, "隐藏QEdge入口")
+    if (names.isEmpty()) return "点击选择要移除的入口"
+    return "将移除：" + names.joinToString("、")
 }

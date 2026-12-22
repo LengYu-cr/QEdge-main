@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import me.lengyu.qedge.ui.core.adaptive.dialogWidth
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 
 @Composable
@@ -44,7 +45,7 @@ fun ConfirmDialog(
     GlassDialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.85f)
+                .dialogWidth(0.85f)
                 .glassDialogSurface(RoundedCornerShape(16.dp))
                 .padding(24.dp)
                 .verticalScroll(rememberScrollState())

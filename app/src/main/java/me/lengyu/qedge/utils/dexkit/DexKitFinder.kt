@@ -236,12 +236,23 @@ object DexKitFinder {
             }
 
             is FindMethod -> {
-                val descriptor = bridge.findMethod(query).firstOrNull()?.descriptor
-                if (descriptor != null) {
-                    progressText = key
-                    DexKitCache.put(key, descriptor)
+                if (key.endsWith(DexKitCache.MULTI_SUFFIX)) {
+                    // 多结果 key：保存全部命中方法，供同一特征命中多个 SDK 的检测点使用
+                    val descriptors = bridge.findMethod(query).map { it.descriptor }
+                    if (descriptors.isNotEmpty()) {
+                        progressText = key
+                        DexKitCache.putMethods(key, descriptors)
+                    } else {
+                        LogUtils.e(TAG, "No method found for: $key")
+                    }
                 } else {
-                    LogUtils.e(TAG, "No method found for: $key")
+                    val descriptor = bridge.findMethod(query).firstOrNull()?.descriptor
+                    if (descriptor != null) {
+                        progressText = key
+                        DexKitCache.put(key, descriptor)
+                    } else {
+                        LogUtils.e(TAG, "No method found for: $key")
+                    }
                 }
             }
         }

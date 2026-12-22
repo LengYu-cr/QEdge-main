@@ -47,6 +47,17 @@ object HostInfo {
     @JvmField
     var versionName: String = ""
 
+    /** 宿主当前 QUA（如 V1_AND_SQ_9.3.95_17090_YYB_D）；取不到宿主常量时按版本拼接兜底 */
+    @JvmStatic
+    fun qua(): String {
+        val fromHost = runCatching {
+            val clazz = ReflectUtils.findClassIfExists("cooperation.qzone.QUA")
+            clazz?.getMethod("getQUA3")?.invoke(null)?.toString().orEmpty()
+        }.getOrDefault("")
+        if (fromHost.isNotEmpty()) return fromHost
+        return "V1_AND_SQ_${versionName.ifEmpty { "0" }}_${versionCode}_YYB_D"
+    }
+
     /** 模块自身 APK 的 native 库目录，用于用绝对路径加载 so（寄生 ClassLoader 下无法 loadLibrary）。 */
     @JvmField
     var moduleNativeLibraryDir: String = ""
@@ -54,6 +65,10 @@ object HostInfo {
     @JvmStatic
     fun init(context: Context) {
         _hostContext = context
+
+        // 模块自身版本单独读，放在下面 QQ 信息读取之前：
+        // 那边任何一处抛异常都不会影响这里，保证模块版本始终可用
+        loadModuleVersion()
 
         runCatching {
             val pm = context.packageManager
@@ -67,14 +82,6 @@ object HostInfo {
             val appInfo = pm.getApplicationInfo(packageName, 0)
             hostName = pm.getApplicationLabel(appInfo).toString()
 
-            val moduleInfo = pm.getPackageInfo("me.lengyu.qedge", 0)
-            moduleVersionCode =
-                if (Build.VERSION.SDK_INT > 28)
-                    moduleInfo.longVersionCode
-                else
-                    moduleInfo.versionCode.toLong()
-            moduleVersionName = moduleInfo.versionName.orEmpty()
-
             // 记录模块 APK 的 native 库目录，供 DexKitManager 用绝对路径加载 libdexkit.so
             moduleNativeLibraryDir =
                 pm.getApplicationInfo("me.lengyu.qedge", 0).nativeLibraryDir.orEmpty()
@@ -86,6 +93,61 @@ object HostInfo {
         
         //android.util.Log.i("QEdge", "HostInfo.init: moduleDataPath = $_moduleDataPath")
     }
+
+    /**
+     * 读取模块 APK 里的 META-INF/xposed/xposed_module 作为模块版本。
+     *
+     * 发布时只改这份文件即可，不再依赖 PackageManager 跨包查询
+     * （分身、Android 11+ 包可见性、没安装独立包等情况都可能查不到）。
+     */
+    private fun loadModuleVersion() {
+        val parsed = runCatching { readXposedModuleInfo() }.getOrNull()
+        if (parsed != null && parsed.first.isNotEmpty()) {
+            moduleVersionName = parsed.first
+            moduleVersionCode = parsed.second
+            return
+        }
+        // 兜底：模块被合并进宿主（LSPatch 内置等）读不到文件时，用构建期写入的值
+        moduleVersionName = me.lengyu.qedge.BuildConfig.VERSION_NAME
+        moduleVersionCode = me.lengyu.qedge.BuildConfig.VERSION_CODE.toLong()
+    }
+
+    /** 解析模块 APK 内的 META-INF/xposed/xposed_module，返回 (versionName, versionCode) */
+    private fun readXposedModuleInfo(): Pair<String, Long>? {
+        val apkPath = moduleApkPath() ?: return null
+        java.util.zip.ZipFile(apkPath).use { zip ->
+            val entry = zip.getEntry("META-INF/xposed/xposed_module") ?: return null
+            var name = ""
+            var code = 0L
+            zip.getInputStream(entry).bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    val text = line.trim()
+                    if (text.isEmpty() || text.startsWith("#")) continue
+                    val idx = text.indexOf('=')
+                    if (idx <= 0) continue
+                    val key = text.substring(0, idx).trim()
+                    val value = text.substring(idx + 1).trim()
+                    when (key) {
+                        "version" -> name = value
+                        "versionCode" -> code = value.toLongOrNull() ?: 0L
+                    }
+                }
+            }
+            return if (name.isEmpty()) null else Pair(name, code)
+        }
+    }
+
+    /** 模块自身 APK 路径：从类来源取，避免 PackageManager 查询失败 */
+    private fun moduleApkPath(): String? {
+        return try {
+            val location = HostInfo::class.java.protectionDomain?.codeSource?.location ?: return null
+            val file = java.io.File(location.toURI())
+            if (file.isFile) file.absolutePath else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
 
     @JvmStatic
     fun getHostContext(): Context? = _hostContext

@@ -17,6 +17,7 @@ import me.lengyu.qedge.hook.api.OnPaiYiPai;
 import me.lengyu.qedge.hook.api.OnReceiveMsg;
 import me.lengyu.qedge.hook.api.OnSendMsg;
 import me.lengyu.qedge.hook.api.OnTroopJoin;
+import me.lengyu.qedge.hook.api.OnTroopJoinRequest;
 import me.lengyu.qedge.hook.api.OnTroopQuit;
 import me.lengyu.qedge.hook.api.OnTroopShutUp;
 import me.lengyu.qedge.lifecycle.DynamicActivityRegistry;
@@ -25,6 +26,7 @@ import me.lengyu.qedge.plugin.bean.MsgData;
 import me.lengyu.qedge.plugin.bean.PluginInfo;
 import me.lengyu.qedge.utils.HostInfo;
 import me.lengyu.qedge.utils.LogUtils;
+import me.lengyu.qedge.utils.ModuleConfig;
 import me.lengyu.qedge.utils.qq.QQCurrentEnv;
 import me.lengyu.qedge.utils.ReflectUtils;
 
@@ -67,7 +69,10 @@ public class PluginCompiler {
 
         @Override
         public void onResult(String text) {
-            LogUtils.e("[PLUGIN-RESULT][" + info.getId() + "]", text);
+            // 脚本返回值：只有开调试开关时才记，平时没有诊断价值
+            if (ModuleConfig.getBoolean("debug_plugin_result", false)) {
+                LogUtils.d("[PLUGIN-RESULT][" + info.getId() + "]", text);
+            }
         }
     };
 
@@ -75,6 +80,7 @@ public class PluginCompiler {
     private OnSendMsg.SendMsgListener sendMsgListener;
     private OnTroopJoin.TroopJoinListener troopJoinListener;
     private OnTroopQuit.TroopQuitListener troopQuitListener;
+    private OnTroopJoinRequest.TroopJoinRequestListener troopJoinRequestListener;
     private OnTroopShutUp.TroopShutUpListener troopShutUpListener;
     private OnPaiYiPai.PaiYiPaiListener paiYiPaiListener;
 
@@ -104,7 +110,9 @@ public class PluginCompiler {
         }
 
         try {
+            long tCreate0 = System.currentTimeMillis();
             engine = BshEngine.create(host);
+            long tCreate1 = System.currentTimeMillis();
             if (engine == null) {
                 LogUtils.e("[DEBUG-PLUGIN]", "DP-004 ERROR: librbsh.so 加载失败: " + BshEngine.loadError());
                 throw new IllegalStateException("librbsh.so load failed: " + BshEngine.loadError());
@@ -115,19 +123,35 @@ public class PluginCompiler {
 
             Object hostContext = HostInfo.getHostContext();
             String currentUin = QQCurrentEnv.getCurrentUin();
-            Object classLoader = me.lengyu.qedge.utils.ReflectUtils.hostClassLoader;
+            // classLoader 与 findClass / loadDex 走同一条链：模块自身 + 插件 loadDex 进来的 dex + 宿主
+            Object classLoader = getLoader();
 
             engine.setGlobal("context", hostContext);
             engine.setGlobal("myUin", currentUin);
             engine.setGlobal("classLoader", classLoader);
+            // 让脚本的类名解析 / 匿名子类生成能看到宿主类和 loadDex 进来的类
+            me.lengyu.rbsh.engine.JavaBridge.installHostClassLoader(getLoader());
             engine.setGlobal("pluginPath", info.getDirPath());
             engine.setGlobal("pluginId", info.getId());
             registerApiMethods(engine);
 
+            long tPrep1 = System.currentTimeMillis();
+
             synchronized (lastError) {
                 lastError.setLength(0);
             }
-            if (engine.eval(readScriptText(scriptFile), scriptFile.getAbsolutePath(), info.getDirPath()) != 0) {
+            String scriptText = readScriptText(scriptFile);
+            long tRead1 = System.currentTimeMillis();
+            int rc = engine.eval(scriptText, scriptFile.getAbsolutePath(), info.getDirPath());
+            long tEval1 = System.currentTimeMillis();
+            // 加载耗时拆解：create 建引擎、prep 装宿主全局与 API、read 读脚本、eval 解析 + 执行。
+            // 只在开调试开关时输出，避免每次加载都刷一行
+            if (ModuleConfig.getBoolean("debug_plugin_timing", false)) {
+                LogUtils.d("[TIMING][" + info.getId() + "]", "create=" + (tCreate1 - tCreate0)
+                        + "ms prep=" + (tPrep1 - tCreate1) + "ms read=" + (tRead1 - tPrep1)
+                        + "ms eval=" + (tEval1 - tRead1) + "ms bytes=" + scriptText.length());
+            }
+            if (rc != 0) {
                 String detail = takeLastError();
                 String message = "script eval failed: " + scriptFile.getAbsolutePath()
                         + (detail.isEmpty() ? "" : "\n" + detail);
@@ -222,6 +246,7 @@ public class PluginCompiler {
         sendMsgListener = callback.getSendMsgListener();
         troopJoinListener = callback.getTroopJoinListener();
         troopQuitListener = callback.getTroopQuitListener();
+        troopJoinRequestListener = callback.getTroopJoinRequestListener();
         troopShutUpListener = callback.getTroopShutUpListener();
         paiYiPaiListener = callback.getPaiYiPaiListener();
 
@@ -230,6 +255,7 @@ public class PluginCompiler {
             OnSendMsg.registerListener(sendMsgListener);
             OnTroopJoin.registerListener(troopJoinListener);
             OnTroopQuit.registerListener(troopQuitListener);
+            OnTroopJoinRequest.registerListener(troopJoinRequestListener);
             OnTroopShutUp.registerListener(troopShutUpListener);
             OnPaiYiPai.registerListener(paiYiPaiListener);
         } catch (Throwable e) {
@@ -256,6 +282,7 @@ public class PluginCompiler {
             OnSendMsg.unregisterListener(sendMsgListener);
             OnTroopJoin.unregisterListener(troopJoinListener);
             OnTroopQuit.unregisterListener(troopQuitListener);
+            OnTroopJoinRequest.unregisterListener(troopJoinRequestListener);
             OnTroopShutUp.unregisterListener(troopShutUpListener);
             OnPaiYiPai.unregisterListener(paiYiPaiListener);
         } catch (Throwable e) {

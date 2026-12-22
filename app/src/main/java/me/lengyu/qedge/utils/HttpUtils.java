@@ -21,36 +21,123 @@ import me.lengyu.qedge.utils.LogUtils;
  */
 public class HttpUtils {
 
+    /** 下载进度回调（已下载字节数、总字节数；总大小未知时 total 为 -1） */
+    public interface ProgressListener {
+        void onProgress(long downloaded, long total);
+    }
+
+    /** 下载失败最多尝试次数（每次从已下载字节处续传） */
+    private static final int DOWNLOAD_MAX_ATTEMPTS = 4;
+
     public static boolean downloadSync(String urlStr, String savePath) {
+        return downloadSync(urlStr, savePath, -1L, null);
+    }
+
+    /**
+     * 支持断点续传的同步下载：
+     * 失败后从已有文件长度处带 Range 头重试；服务端不支持 Range（返回 200）时从头重下。
+     * expectedSize > 0 时以此为准校验完整性（直链常常没有 Content-Length）。
+     */
+    public static boolean downloadSync(String urlStr, String savePath, ProgressListener listener) {
+        return downloadSync(urlStr, savePath, -1L, listener);
+    }
+
+    public static boolean downloadSync(
+            String urlStr, String savePath, long expectedSize, ProgressListener listener) {
+        // 清掉线程池里可能残留的中断标记，避免影响本次下载
+        Thread.interrupted();
+        for (int attempt = 0; attempt < DOWNLOAD_MAX_ATTEMPTS; attempt++) {
+            if (downloadOnce(urlStr, savePath, expectedSize, listener)) {
+                return true;
+            }
+            if (Thread.currentThread().isInterrupted()) {
+                // 用户取消（进度回调抛 InterruptedIOException）：不再续传重试
+                Thread.interrupted();
+                return false;
+            }
+            if (attempt < DOWNLOAD_MAX_ATTEMPTS - 1) {
+                try {
+                    Thread.sleep(300L * (attempt + 1));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean downloadOnce(
+            String urlStr, String savePath, long expectedSize, ProgressListener listener) {
+        HttpURLConnection connection = null;
         try {
+            File saveFile = new File(savePath);
+            File parentDir = saveFile.getParentFile();
+            if (parentDir != null && !parentDir.exists()) {
+                parentDir.mkdirs();
+            }
+            long offset = saveFile.exists() ? saveFile.length() : 0L;
+            if (expectedSize > 0 && offset >= expectedSize) {
+                return true;
+            }
+
             URL url = new URL(urlStr);
-            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("GET");
             connection.setConnectTimeout(10000);
             connection.setReadTimeout(30000);
             connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (offset > 0) {
+                connection.setRequestProperty("Range", "bytes=" + offset + "-");
+            }
 
             int responseCode = connection.getResponseCode();
-            if (responseCode == HttpURLConnection.HTTP_OK) {
-                File saveFile = new File(savePath);
-                File parentDir = saveFile.getParentFile();
-                if (parentDir != null && !parentDir.exists()) {
-                    parentDir.mkdirs();
-                }
+            long total;
+            boolean append;
+            if (responseCode == HttpURLConnection.HTTP_PARTIAL && offset > 0) {
+                long remaining = connection.getContentLength();
+                total = remaining >= 0 ? offset + remaining : expectedSize;
+                append = true;
+            } else if (responseCode == HttpURLConnection.HTTP_OK) {
+                long length = connection.getContentLength();
+                total = length > 0 ? length : expectedSize;
+                offset = 0;
+                append = false;
+            } else {
+                return false;
+            }
 
-                try (InputStream is = connection.getInputStream();
-                     FileOutputStream fos = new FileOutputStream(saveFile)) {
-                    byte[] buffer = new byte[8192];
-                    int len;
-                    while ((len = is.read(buffer)) != -1) {
-                        fos.write(buffer, 0, len);
+            long done = offset;
+            try (InputStream is = connection.getInputStream();
+                 FileOutputStream fos = new FileOutputStream(saveFile, append)) {
+                byte[] buffer = new byte[8192];
+                int len;
+                while ((len = is.read(buffer)) != -1) {
+                    fos.write(buffer, 0, len);
+                    done += len;
+                    if (listener != null) {
+                        try {
+                            listener.onProgress(done, total);
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
-                return true;
             }
+            // 以响应长度或预期大小为准确认下满，否则留给下一次续传
+            long need = total > 0 ? total : expectedSize;
+            return need <= 0 || saveFile.length() >= need;
+        } catch (java.io.InterruptedIOException cancelled) {
+            // 用户取消：保留中断标记，让 downloadSync 停止重试
+            Thread.currentThread().interrupt();
+            return false;
         } catch (IOException ignored) {
+            return false;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
         }
-        return false;
     }
     
     public static String download(String urlStr, String savePath) {

@@ -167,7 +167,9 @@ public class KuGouHook {
                 return;
             }
 
-            System.loadLibrary("dexkit");
+            if (!me.lengyu.qedge.utils.dexkit.DexKitManager.ensureLibrary()) {
+                return;
+            }
             DexKitBridge bridge = DexKitBridge.create(sourceDir);
             if (bridge == null) {
                 LogUtils.e("KuGouHook", "DexKitBridge.create returned null");

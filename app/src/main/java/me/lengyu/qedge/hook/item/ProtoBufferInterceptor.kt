@@ -5,7 +5,7 @@ import android.os.Parcel
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseApiHookItem
 import me.lengyu.qedge.hook.base.Listener
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -172,7 +172,7 @@ object ProtoBufferInterceptor : BaseApiHookItem<Listener>() {
         if (sdkHooked || msfHooked) return
         val putWupBuffer = XposedHelpers.findMethodExact(clazz, "putWupBuffer", ByteArray::class.java)
         putWupBuffer.isAccessible = true
-        HookUtils.hookAfter(putWupBuffer) { param ->
+        putWupBuffer.hookAfter { param ->
             if (!captureEnabled()) return@hookAfter
             val msg = param.thisObject ?: return@hookAfter
             val buffer = param.args.getOrNull(0) as? ByteArray ?: return@hookAfter
@@ -193,7 +193,7 @@ object ProtoBufferInterceptor : BaseApiHookItem<Listener>() {
             val clazz = XposedHelpers.findClass(className, msgClazz.classLoader)
             val method = XposedHelpers.findMethodExact(clazz, methodName, msgClazz)
             method.isAccessible = true
-            HookUtils.hookAfter(method) { param ->
+            method.hookAfter { param ->
                 if (!captureEnabled()) return@hookAfter
                 val msg = param.args.getOrNull(0) ?: return@hookAfter
                 if (!msgClazz.isInstance(msg)) return@hookAfter
@@ -289,7 +289,7 @@ object ProtoBufferInterceptor : BaseApiHookItem<Listener>() {
                 String::class.java, String::class.java, ByteArray::class.java
             )
             ctor.isAccessible = true
-            HookUtils.hookAfter(ctor) { param -> capture(param.thisObject, "ctor") }
+            ctor.hookAfter { param -> capture(param.thisObject, "ctor") }
         } catch (t: Throwable) {
             LogUtils.e(TAG, "hook FromServiceMsg ctor failed: ${t.message}")
         }
@@ -298,7 +298,7 @@ object ProtoBufferInterceptor : BaseApiHookItem<Listener>() {
         try {
             val readFromParcel = XposedHelpers.findMethodExact(clazz, "readFromParcel", Parcel::class.java)
             readFromParcel.isAccessible = true
-            HookUtils.hookAfter(readFromParcel) { param -> capture(param.thisObject, "parcel") }
+            readFromParcel.hookAfter { param -> capture(param.thisObject, "parcel") }
         } catch (t: Throwable) {
             LogUtils.e(TAG, "hook FromServiceMsg.readFromParcel failed: ${t.message}")
         }
@@ -307,7 +307,7 @@ object ProtoBufferInterceptor : BaseApiHookItem<Listener>() {
         try {
             val putWupBuffer = XposedHelpers.findMethodExact(clazz, "putWupBuffer", ByteArray::class.java)
             putWupBuffer.isAccessible = true
-            HookUtils.hookAfter(putWupBuffer) { param -> capture(param.thisObject, "put") }
+            putWupBuffer.hookAfter { param -> capture(param.thisObject, "put") }
         } catch (t: Throwable) {
             LogUtils.e(TAG, "hook FromServiceMsg.putWupBuffer failed: ${t.message}")
         }
@@ -316,7 +316,7 @@ object ProtoBufferInterceptor : BaseApiHookItem<Listener>() {
         try {
             val getWupBuffer = clazz.getDeclaredMethod("getWupBuffer")
             getWupBuffer.isAccessible = true
-            HookUtils.hookAfter(getWupBuffer) { param -> capture(param.thisObject, "get") }
+            getWupBuffer.hookAfter { param -> capture(param.thisObject, "get") }
         } catch (t: Throwable) {
             LogUtils.e(TAG, "hook FromServiceMsg.getWupBuffer failed: ${t.message}")
         }

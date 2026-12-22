@@ -2,7 +2,7 @@ package me.lengyu.qedge.hook.item
 
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -138,7 +138,7 @@ object HideDressBeancurd : BaseSwitchHookItem(), DexKitTask {
             isNoArgGetter(it) && it.returnType.name.startsWith("$TOFU_MSG_ITEM_CLASS\$")
         }.onEach { it.isAccessible = true }
 
-        HookUtils.hookAfter(filterMethod) { param ->
+        filterMethod.hookAfter { param ->
             val enabled = try {
                 isEnabled()
             } catch (e: Throwable) {
@@ -149,6 +149,7 @@ object HideDressBeancurd : BaseSwitchHookItem(), DexKitTask {
 
             // 原方法返回的是 toMutableList() 生成的 ArrayList，可安全原地删除
             val list = param.result as? MutableList<*> ?: return@hookAfter
+            if (list.isEmpty()) return@hookAfter
 
             try {
                 val iterator = list.iterator()
@@ -156,19 +157,10 @@ object HideDressBeancurd : BaseSwitchHookItem(), DexKitTask {
                     val item: Any = iterator.next() ?: continue
                     if (!tofuClass.isInstance(item)) continue
 
-                    val style = invokeInt(styleMethod, item)
-                    val busiId = invokeLong(busiIdMethod, item)
-                    val isDress = style == DRESS_SHOW_STYLE ||
-                        busiId == DRESS_BUSI_ID ||
-                        containsDressKeyword(
-                            collectText(
-                                item,
-                                textGetters,
-                                contentGetter,
-                                listGetters,
-                                extGetters
-                            )
-                        )
+                    // 先判廉价字段（样式 / busiid），都不命中才扫文案，扫文案时命中首个关键词即停
+                    val isDress = invokeInt(styleMethod, item) == DRESS_SHOW_STYLE ||
+                        invokeLong(busiIdMethod, item) == DRESS_BUSI_ID ||
+                        hasDressKeyword(item, textGetters, contentGetter, listGetters, extGetters)
                     if (isDress) {
                         iterator.remove()
                     }
@@ -179,33 +171,32 @@ object HideDressBeancurd : BaseSwitchHookItem(), DexKitTask {
         }
     }
 
-    private fun collectText(
+    /**
+     * 逐个访问器取值找装扮关键词，命中即返回，避免拼接整条文案字符串。
+     * 关键词本身不含换行，逐个判断与拼接后判断结果等价。
+     */
+    private fun hasDressKeyword(
         item: Any,
         textGetters: List<Method>,
         contentGetter: Method?,
         listGetters: List<Method>,
         extGetters: List<Method>
-    ): String = buildString {
+    ): Boolean {
         for (getter in textGetters) {
-            val value = invokeString(getter, item)
-            if (!value.isNullOrEmpty()) append(value).append('\n')
+            if (containsDressKeyword(invokeString(getter, item))) return true
         }
-        contentGetter?.let { getter ->
-            val value = invokeString(getter, item)
-            if (!value.isNullOrEmpty()) append(value).append('\n')
-        }
+        contentGetter?.let { if (containsDressKeyword(invokeString(it, item))) return true }
         for (getter in listGetters) {
-            val value = invokeString(getter, item)
-            if (!value.isNullOrEmpty()) append(value).append('\n')
+            if (containsDressKeyword(invokeString(getter, item))) return true
         }
         for (getter in extGetters) {
-            val value = invokeString(getter, item)
-            if (!value.isNullOrEmpty()) append(value).append('\n')
+            if (containsDressKeyword(invokeString(getter, item))) return true
         }
+        return false
     }
 
-    private fun containsDressKeyword(text: String): Boolean =
-        DRESS_KEYWORDS.any { text.contains(it) }
+    private fun containsDressKeyword(text: String?): Boolean =
+        !text.isNullOrEmpty() && DRESS_KEYWORDS.any { text.contains(it) }
 
     private fun invokeInt(method: Method, target: Any): Int = try {
         method.invoke(target) as? Int ?: -1

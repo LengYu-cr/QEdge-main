@@ -8,7 +8,7 @@ import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
 import me.lengyu.qedge.plugin.view.ChatSettingLoader
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
@@ -58,7 +58,7 @@ class LongClickSendCard : BaseSwitchHookItem() {
     private fun hookAIOShow(cl: ClassLoader) {
         try {
             val aioDelegateClass = XposedHelpers.findClass("com.tencent.qqnt.aio.activity.AIODelegate", cl)
-            HookUtils.hookClassMethod(aioDelegateClass, "show", null, null) { param ->
+            aioDelegateClass.hookClassMethod("show", null, null) { param ->
                 if (!isEnabled()) return@hookClassMethod
                 val activity = QQCurrentEnv.getActivity() ?: return@hookClassMethod
                 scanAndSetup(activity)
@@ -79,7 +79,7 @@ class LongClickSendCard : BaseSwitchHookItem() {
                 val cls = XposedHelpers.findClassIfExists(clsName, cl) ?: continue
                 for (m in cls.declaredMethods) {
                     if (m.name != "bindViewAndData") continue
-                    HookUtils.hookAfter(m) { param ->
+                    m.hookAfter { param ->
                         if (!isEnabled()) return@hookAfter
                         try {
                             setupFromThisObject(param.thisObject)

@@ -18,4 +18,9 @@ interface DexKitTask {
     fun requireMethod(name: String): Method {
         return DexKitCache.getMethod("${TAG}->$name")
     }
+
+    /** 读取多结果 key（key 名需带 #MULTI 后缀）的全部命中方法 */
+    fun requireMethods(name: String): List<Method> {
+        return DexKitCache.getMethods("${TAG}->$name")
+    }
 }

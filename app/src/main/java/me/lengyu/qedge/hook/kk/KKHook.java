@@ -151,7 +151,9 @@ public class KKHook {
                 return;
             }
 
-            System.loadLibrary("dexkit");
+            if (!me.lengyu.qedge.utils.dexkit.DexKitManager.ensureLibrary()) {
+                return;
+            }
             DexKitBridge bridge = DexKitBridge.create(sourceDir);
             if (bridge == null) {
                 LogUtils.e("hookExit", "DexKitBridge.create returned null");
@@ -346,7 +348,9 @@ public class KKHook {
     private static void hookAvatar() {
         try {
             String sourceDir = HostInfo.getHostContext().getApplicationInfo().sourceDir;
-            System.loadLibrary("dexkit");
+            if (!me.lengyu.qedge.utils.dexkit.DexKitManager.ensureLibrary()) {
+                return;
+            }
             DexKitBridge bridge = DexKitBridge.create(sourceDir);
             if (bridge == null) {
                 LogUtils.e("hookAvatar", "DexKitBridge.create returned null");

@@ -25,7 +25,7 @@ import com.liquidglass.java.miba.LiquidGlassApi
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -93,6 +93,13 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
     private var nativeItems: List<View> = emptyList()
     private val guardedViews = WeakHashMap<View, Boolean>()
 
+    /**
+     * 已经装好底栏的 decorView。Activity 每次 resume 都会走 hook，原本都要在整棵视图树里
+     * 找 TabFrameLayout 再重装一遍；按 decor 记账后直接跳过（不能用 Activity 类名白名单，会漏页面）。
+     * 只在真正装上后记录，页面尚未就绪时留待下次 resume 重试。
+     */
+    private val installedDecors = WeakHashMap<View, Boolean>()
+
     @Volatile
     private var tabBarHide = false
 
@@ -131,7 +138,7 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
             it.name == "onFinishInflate" && it.parameterTypes.isEmpty()
         }
         if (inflateMethod != null) {
-            HookUtils.hookAfter(inflateMethod) { param ->
+            inflateMethod.hookAfter { param ->
                 val root = param.thisObject as? ViewGroup ?: return@hookAfter
                 root.post { root.post { safeInstall(root) } }
             }
@@ -145,7 +152,7 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
             ?: candidates.firstOrNull { it.name.contains("tab", ignoreCase = true) }
             ?: candidates.firstOrNull()
         if (method != null) {
-            HookUtils.hookAfter(method) { param ->
+            method.hookAfter { param ->
                 val root = param.thisObject as? ViewGroup ?: return@hookAfter
                 safeInstall(root)
             }
@@ -169,7 +176,7 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
             candidate.returnType == Void.TYPE && candidate.parameterTypes.size == 1 && candidate.parameterTypes[0] == stringType && candidate.name.contains("Tab", ignoreCase = true)
         }
         if (method != null) {
-            HookUtils.hookAfter(method) { param ->
+            method.hookAfter { param ->
                 val tabs = barTabs ?: return@hookAfter
                 val tag = param.args?.getOrNull(0) as? String
                 val indexByTag = indexByTag(tag)
@@ -195,7 +202,7 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
             candidate.name == "setTabBarHide" && candidate.returnType == Void.TYPE && candidate.parameterTypes.size == 1 && candidate.parameterTypes[0] == boolType
         }
         if (method != null) {
-            HookUtils.hookAfter(method) { param ->
+            method.hookAfter { param ->
                 val hide = param.args?.getOrNull(0) as? Boolean ?: return@hookAfter
                 tabBarHide = hide
                 applyBarVisibility()
@@ -216,7 +223,7 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
             it.name == "setTabHeight" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType
         }
         if (setTabHeightMethod != null) {
-            HookUtils.hookBefore(setTabHeightMethod) { param ->
+            setTabHeightMethod.hookBefore { param ->
                 val args = param.args
                 if (args != null && args.isNotEmpty()) {
                     args[0] = 0
@@ -230,7 +237,7 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
             (candidate.modifiers and Modifier.PRIVATE) != 0 && (candidate.modifiers and Modifier.STATIC) == 0 && !candidate.isSynthetic
         }
         if (candidates.size == 1) {
-            HookUtils.hookBefore(candidates[0]) { param -> param.result = null }
+            (candidates[0]).hookBefore { param -> param.result = null }
         }
     }
 
@@ -321,11 +328,13 @@ object GlassBottomTabBar : BaseSwitchHookItem() {
         val clazz = findHostClass(BASE_ACTIVITY) ?: return
         val method = clazz.declaredMethods.firstOrNull { it.name == "doOnResume" && it.parameterTypes.isEmpty() }
             ?: clazz.declaredMethods.firstOrNull { it.name == "onResume" && it.parameterTypes.isEmpty() } ?: return
-        HookUtils.hookAfter(method) { param ->
+        method.hookAfter { param ->
             val activity = param.thisObject as? Activity ?: return@hookAfter
             val decor = activity.window?.decorView as? ViewGroup ?: return@hookAfter
+            if (installedDecors.containsKey(decor)) return@hookAfter
             val root = findViewByTypeName(decor, TAB_FRAME_LAYOUT) as? ViewGroup ?: return@hookAfter
             safeInstall(root)
+            if (barTabs != null) installedDecors[decor] = true
         }
     }
 

@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import me.lengyu.qedge.ui.core.adaptive.dialogWidth
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.ui.core.theme.resolveDarkTheme
 
@@ -80,7 +81,8 @@ fun GlassDialog(
                     )
                 }
                 Box(
-                    modifier = Modifier.fillMaxWidth(0.92f),
+                    // 平板适配：宽度上限 DialogMaxWidth，手机仍是 0.92 屏宽
+                    modifier = Modifier.dialogWidth(0.92f),
                     contentAlignment = Alignment.Center
                 ) {
                     // 卡片区域吞掉点击，避免点卡片里的空白也把弹窗关了

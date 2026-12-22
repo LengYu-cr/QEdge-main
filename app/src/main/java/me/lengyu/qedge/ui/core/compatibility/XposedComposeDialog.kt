@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,6 +52,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import me.lengyu.qedge.ui.components.dialogs.glassDialogSurface
+import me.lengyu.qedge.ui.core.adaptive.ContentMaxWidth
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 
 @Suppress("DEPRECATION")
@@ -114,7 +116,11 @@ abstract class XposedComposeDialog(
         composeView?.setContent(
             @Composable {
                 QEdgeTheme {
-                    DialogContent()
+                    // 平板适配：内容默认居中，避免窄内容（如更新弹窗）在宽屏上黏在左上角。
+                    // 自身 fillMaxSize 的全屏内容不受影响。
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        DialogContent()
+                    }
                 }
             }
         )
@@ -374,6 +380,8 @@ private fun QEdgeBottomDialogWrapper(
             ) {
                 Box(
                     modifier = Modifier
+                        // 平板适配：底部面板最宽 ContentMaxWidth，居中显示，避免整屏一条
+                        .widthIn(max = ContentMaxWidth)
                         .fillMaxWidth()
                         .then(
                             if (wrapContent) Modifier.heightIn(max = maxPanelHeight)

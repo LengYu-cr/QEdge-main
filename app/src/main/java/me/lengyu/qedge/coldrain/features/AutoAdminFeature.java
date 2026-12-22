@@ -12,6 +12,7 @@ import org.json.JSONObject;
 
 import java.net.URLEncoder;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 /**
  * @Author 冷雨
  * @Description 自助上管处理
@@ -19,6 +20,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public class AutoAdminFeature implements ColdRainFeature {
 
     private static final ConcurrentHashMap<String, PendingPayment> pendingPayments = new ConcurrentHashMap<>();
+
+    // shouldHandle 每条群消息都会走，正则预编译避免重复 compile
+    private static final Pattern P_SET_PRICE = Pattern.compile("设置上管金额[0-9]+");
 
     private static class PendingPayment {
         final String collectionNo;
@@ -45,7 +49,7 @@ public class AutoAdminFeature implements ColdRainFeature {
             text.equals("我要管理") ||
             text.equals("取消上管") ||
             text.equals("取消支付") ||
-            text.matches("设置上管金额[0-9]+");
+            P_SET_PRICE.matcher(text).matches();
     }
 
     @Override

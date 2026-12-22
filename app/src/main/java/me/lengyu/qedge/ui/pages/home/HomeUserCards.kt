@@ -87,6 +87,7 @@ import me.lengyu.qedge.ui.pages.home.HomeMoodScheduleDialog
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
+import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.plugin.view.ChatSettingLoader
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
 import me.lengyu.qedge.hook.item.LevelBoost
@@ -171,7 +172,7 @@ internal fun UserInfoCard(uin: String, avatarBitmap: android.graphics.Bitmap?) {
                                     ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
                                     context.startActivity(intent)
                                 } catch (_: Throwable) {
-                                    android.widget.Toast.makeText(context, "无法打开浏览器", android.widget.Toast.LENGTH_SHORT).show()
+                                    Toasts.toast("无法打开浏览器")
                                 }
                             },
                         contentAlignment = Alignment.Center
@@ -313,56 +314,6 @@ internal fun UserInfoRow(label: String, value: String) {
             color = colors.textPrimary,
             modifier = Modifier.weight(1f)
         )
-    }
-}
-
-@Composable
-internal fun HangupEntryCard() {
-    val colors = QEdgeTheme.colors
-    val context = androidx.compose.ui.platform.LocalContext.current
-
-    QEdgeCard(modifier = Modifier.fillMaxWidth(), glass = true) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    try {
-                        val intent = android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse("https://v.yuafeng.cn/QEdge/user/hangup.php")
-                        ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
-                        context.startActivity(intent)
-                    } catch (_: Throwable) {
-                        android.widget.Toast.makeText(context, "无法打开浏览器", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }
-                .padding(20.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "电脑代挂",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "登录后刷在线时长，约 2 小时自动下线，仅对赞助20元以上用户生效",
-                        fontSize = 13.sp,
-                        color = colors.textSecondary
-                    )
-                }
-                Text(
-                    text = "›",
-                    fontSize = 22.sp,
-                    color = colors.textSecondary
-                )
-            }
-        }
     }
 }
 

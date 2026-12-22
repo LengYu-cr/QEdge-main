@@ -43,13 +43,13 @@ internal fun HomeSupportDialog(onDismiss: () -> Unit) {
 
             SupportItem(
                 name = "QQ",
-                version = "9.1.67-9.3.80",
-                features = listOf("Java脚本", "文件管理器", "冷雨Java嵌入版", "好玩的模块功能")
+                version = "9.1.67-9.5.0",
+                features = listOf("Java脚本", "文件管理器", "冷雨Java嵌入版", "好玩的模块功能", "大肥鱼AI")
             )
             SupportDivider()
             SupportItem(
                 name = "TIM",
-                version = "不知道-不知道（大概最新版吧）",
+                version = "不知道-4.1.0",
                 features = listOf("Java脚本", "文件管理器", "冷雨Java嵌入版", "好玩的模块功能")
             )
             SupportDivider()
@@ -76,13 +76,13 @@ internal fun HomeSupportDialog(onDismiss: () -> Unit) {
             SupportItem(
                 name = "酷狗概念版",
                 version = "全版本",
-                features = listOf("本地开屏广告全版本通杀（需要root）")
+                features = listOf("本地开屏广告全版本通杀（建议root机）")
             )
             SupportDivider()
             SupportItem(
                 name = "傲软抠图",
                 version = "全版本",
-                features = listOf("本地会员全版本通杀（需要root）")
+                features = listOf("本地会员全版本通杀（建议root机）")
             )
             SupportDivider()
             SupportItem(
@@ -94,7 +94,7 @@ internal fun HomeSupportDialog(onDismiss: () -> Unit) {
             SupportItem(
                 name = "设备信息X",
                 version = "全版本",
-                features = listOf("本地会员全版本通杀(需要root)")
+                features = listOf("本地会员全版本通杀（建议root机）")
             )
             SupportDivider()
             SupportItem(
@@ -106,7 +106,7 @@ internal fun HomeSupportDialog(onDismiss: () -> Unit) {
             SupportItem(
                 name = "讯飞输入法",
                 version = "全版本",
-                features = listOf("本地会员全版本通杀，建议在root后使用")
+                features = listOf("本地会员全版本通杀（建议root机）")
             )
 
 

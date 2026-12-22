@@ -49,11 +49,12 @@ public class OnTroopJoin extends BaseApiHookItem<OnTroopJoin.TroopJoinListener> 
                 // 关系链/群成员缓存可能比推送晚一步，多试几次
                 String memberUin = "";
                 for (int i = 0; i < 10 && memberUin.isEmpty(); i++) {
-                    if (i > 0) Thread.sleep(200);
+                    if (i > 0) Thread.sleep(500);
                     memberUin = FriendTool.getUinFromUidWithCache(memberUid);
                 }
                 if (memberUin.isEmpty()) {
-                    LogUtils.e("OnTroopJoin", "memberUin resolve failed: " + memberUid + ", troop: " + troopUin);
+                    // 转换失败会退回 uid 继续下发，属于降级而非错误，用 W 级避免刷红
+                    LogUtils.w("OnTroopJoin", "memberUin resolve failed: " + memberUid + ", troop: " + troopUin);
                     memberUin = memberUid;
                 }
                 String adminUin = (adminUid == null || adminUid.isEmpty()) ? null : FriendTool.getUinFromUidWithCache(adminUid);

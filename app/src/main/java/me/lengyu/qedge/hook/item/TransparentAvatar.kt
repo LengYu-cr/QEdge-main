@@ -9,7 +9,7 @@ import com.tencent.mobileqq.app.BaseActivity
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseApiHookItem
 import me.lengyu.qedge.hook.base.Listener
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -162,7 +162,7 @@ object TransparentAvatar : BaseApiHookItem<TransparentAvatar.TransparentAvatarLi
                 .filter { it.name == "doOnCreate" || it.name.contains("onCreate") }
                 .forEach { method ->
                     method.isAccessible = true
-                    HookUtils.hookAfter(method) { param ->
+                    method.hookAfter { param ->
                         val activity = param.thisObject as? Activity ?: return@hookAfter
                         val fromIntent = extractFilePathFromAny(activity.intent)
                         val fromFields = extractFilePathFromAny(activity)
@@ -176,7 +176,7 @@ object TransparentAvatar : BaseApiHookItem<TransparentAvatar.TransparentAvatarLi
                     for (m in inner.declaredMethods) {
                         if (m.returnType == Bitmap::class.java || m.name == "doInBackground") {
                             m.isAccessible = true
-                            HookUtils.hookAfter(m) { param ->
+                            m.hookAfter { param ->
                                 if (pendingSource == null) {
                                     pendingSource = extractFilePathFromAny(param.thisObject)
                                 }
@@ -201,7 +201,7 @@ object TransparentAvatar : BaseApiHookItem<TransparentAvatar.TransparentAvatarLi
                     "decodeFile", String::class.java
                 )
             ).forEach { method ->
-                HookUtils.hookBefore(method) { param ->
+                method.hookBefore { param ->
                     if (pendingSource != null) return@hookBefore
                     // 头像裁剪解码只发生在 PhotoCropActivity 处于前台时；顶层 Activity 不是裁剪页就
                     // 直接放行，避免对聊天图片等全局 decodeFile 都生成完整调用栈(昂贵)。
@@ -232,7 +232,7 @@ object TransparentAvatar : BaseApiHookItem<TransparentAvatar.TransparentAvatarLi
             val resultCodeField = fMethod.returnType.getDeclaredField("a").apply { isAccessible = true }
             val resultMsgField = fMethod.returnType.getDeclaredField("b").apply { isAccessible = true }
 
-            HookUtils.hookBefore(fMethod) { param ->
+            fMethod.hookBefore { param ->
                 param.args[2] = false
                 val source = pendingSource ?: return@hookBefore
                 val target = param.args.getOrNull(0) as? String ?: return@hookBefore
@@ -255,7 +255,7 @@ object TransparentAvatar : BaseApiHookItem<TransparentAvatar.TransparentAvatarLi
                 }
             }
 
-            HookUtils.hookAfter(fMethod) { param ->
+            fMethod.hookAfter { param ->
                 val result = param.result ?: return@hookAfter
                 val code = resultCodeField.getInt(result)
                 if (code != 0) {
@@ -277,7 +277,7 @@ object TransparentAvatar : BaseApiHookItem<TransparentAvatar.TransparentAvatarLi
                 Int::class.javaPrimitiveType,
                 OutputStream::class.java
             )
-            HookUtils.hookBefore(method) { param ->
+            method.hookBefore { param ->
                 val fmt = param.args[0] as? Bitmap.CompressFormat ?: return@hookBefore
                 if (fmt != Bitmap.CompressFormat.JPEG) return@hookBefore
                 // Throwable().stackTrace 比 Thread.currentThread().stackTrace 更省，且限制帧数，

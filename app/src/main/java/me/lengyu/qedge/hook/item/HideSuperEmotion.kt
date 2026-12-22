@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -64,10 +64,10 @@ object HideSuperEmotion : BaseSwitchHookItem() {
             val filterMethod = findFilterMethod(panelViewClass)
             if (filterMethod != null) {
                 // 每次打开面板都会走这里，先重置标记，只有真的删了条目才需要重建页面
-                HookUtils.hookBefore(filterMethod) { _ -> needRebuildPages = false }
+                filterMethod.hookBefore { _ -> needRebuildPages = false }
                 // setViewPagerAdapter 里先调它，之后才 fixSelectIndex / initTabView / setData，
                 // 在这个时机删条目不会造成选中索引错位
-                HookUtils.hookAfter(filterMethod) { param ->
+                filterMethod.hookAfter { param ->
                     if (!isEnabled()) return@hookAfter
                     if (removeSuperEmotionTab(param.args?.getOrNull(0))) {
                         needRebuildPages = true
@@ -75,9 +75,7 @@ object HideSuperEmotion : BaseSwitchHookItem() {
                 }
             } else {
                 // 老版本没有 filterPanelDataListInLiveChannel，退回到页签初始化前删除
-                HookUtils.hookAllMethods(
-                    panelViewClass,
-                    "initTabView",
+                panelViewClass.hookAllMethods("initTabView",
                     { param ->
                         if (!isEnabled()) return@hookAllMethods
                         try {
@@ -118,9 +116,7 @@ object HideSuperEmotion : BaseSwitchHookItem() {
                 LogUtils.e(TAG, "EmotionPanelViewPagerAdapter not found")
                 return
             }
-            HookUtils.hookAllMethods(
-                adapterClass,
-                "getItemPosition",
+            adapterClass.hookAllMethods("getItemPosition",
                 { param ->
                     if (needRebuildPages && isEnabled()) {
                         param.result = POSITION_NONE
@@ -146,9 +142,7 @@ object HideSuperEmotion : BaseSwitchHookItem() {
                 LogUtils.e(TAG, "EmoticonTabAdapter not found")
                 return
             }
-            HookUtils.hookAllMethods(
-                adapterClass,
-                "updateData",
+            adapterClass.hookAllMethods("updateData",
                 { param ->
                     if (!isEnabled()) return@hookAllMethods
                     val data = param.args?.getOrNull(0) as? List<*> ?: return@hookAllMethods

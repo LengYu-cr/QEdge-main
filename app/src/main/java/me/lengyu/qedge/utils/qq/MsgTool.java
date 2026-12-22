@@ -17,6 +17,7 @@ import com.tencent.qqnt.kernelpublic.nativeinterface.Contact;
 import com.tencent.qqnt.kernelpublic.nativeinterface.JsonGrayElement;
 import com.tencent.qqnt.msg.api.impl.MsgUtilApiImpl;
 import com.tencent.qqnt.kernel.nativeinterface.MarkdownElement;
+import com.tencent.qqnt.kernel.nativeinterface.MsgAttributeInfo;
 import com.tencent.mobileqq.paiyipai.PaiYiPaiHandler;
 import com.tencent.mobileqq.app.CardHandler;
 import com.tencent.mobileqq.ptt.impl.QQRecorderUtilsImpl;
@@ -81,6 +82,28 @@ public class MsgTool {
         sendMsgInternal(makeContact(peerUin, chatType), elements);
     }
 
+    public static void sendMsg(String peerUin, String msg, int chatType, HashMap<Integer, MsgAttributeInfo> attributeMap) {
+        sendMsg(makeContact(peerUin, chatType), msg, attributeMap);
+    }
+
+    public static void sendMsg(Contact contact, String msg, HashMap<Integer, MsgAttributeInfo> attributeMap) {
+        try {
+            ArrayList<MsgElement> elements = processMessageContent(contact, msg);
+            sendMsgInternal(contact, elements, attributeMap);
+        } catch (Throwable e) {
+            LogUtils.e("MsgTool", "[sendMsg] error: " + e.getMessage());
+        }
+    }
+
+    public static void sendMsg(Contact contact, ArrayList<MsgElement> elements, HashMap<Integer, MsgAttributeInfo> attributeMap) {
+        sendMsgInternal(contact, elements, attributeMap);
+    }
+
+    public static void sendMsg(int chatType, String peerUin, ArrayList<MsgElement> elements, HashMap<Integer, MsgAttributeInfo> attributeMap) {
+        sendMsgInternal(makeContact(peerUin, chatType), elements, attributeMap);
+    }
+
+
     public static boolean sendMsgInternal(Contact contact, ArrayList<MsgElement> elements) {
         if (elements == null || elements.isEmpty()) {
             return false;
@@ -92,7 +115,39 @@ public class MsgTool {
             }
 
             long msgId = generateMsgUniqueId(msgService, contact.chatType);
-            java.util.HashMap<Integer, Object> attributeMap = new java.util.HashMap<>();
+            java.util.HashMap<Integer, MsgAttributeInfo> attributeMap = new java.util.HashMap<>();
+            
+            Method sendMsgMethod = ReflectUtils.findMethod(msgService.getClass(), "sendMsg", 5);
+            if (sendMsgMethod != null) {
+                sendMsgMethod.invoke(msgService, msgId, contact, elements, attributeMap, null);
+                return true;
+            } else {
+                sendMsgMethod = ReflectUtils.findMethod(msgService.getClass(), "sendMsg", 3);
+                if (sendMsgMethod != null) {
+                    sendMsgMethod.invoke(msgService, contact, elements, null);
+                    return true;
+                } else {
+                    LogUtils.e("MsgTool", "[sendMsgInternal] sendMsg method not found");
+                    return false;
+                }
+            }
+        } catch (Throwable e) {
+            LogUtils.e("MsgTool", "[sendMsgInternal] error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public static boolean sendMsgInternal(Contact contact, ArrayList<MsgElement> elements, HashMap<Integer, MsgAttributeInfo> attributeMap) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        try {
+            Object msgService = getMsgServiceViaReflection();
+            if (msgService == null) {
+                throw new RuntimeException("未获取到msgService");
+            }
+
+            long msgId = generateMsgUniqueId(msgService, contact.chatType);
             
             Method sendMsgMethod = ReflectUtils.findMethod(msgService.getClass(), "sendMsg", 5);
             if (sendMsgMethod != null) {
@@ -128,6 +183,37 @@ public class MsgTool {
             contacts.add(contact);
 
             HashMap<Integer, Object> attributeMap = new HashMap<>();
+
+            Method forwardMsgMethod = ReflectUtils.findMethod(msgService.getClass(), "forwardMsg", 5);
+            if (forwardMsgMethod != null) {
+                // callback 传 null：模块里的回调实现类宿主 native 层不认识，异步回调会直接崩
+                forwardMsgMethod.invoke(msgService, forwardIds, contact, contacts, attributeMap, null);
+            } else {
+                LogUtils.e("MsgTool", "[forwardMsg] forwardMsg method not found");
+            }
+        } catch (Throwable e) {
+            LogUtils.e("MsgTool", "[forwardMsg] error: " + e.getMessage());
+        }
+    }
+
+    public static void forwardMsg(Contact contact, long msgId, HashMap<Integer, MsgAttributeInfo> attributeMap) {
+        try {
+            Object msgService = getMsgServiceViaReflection();
+            if (msgService == null) {
+                throw new RuntimeException("未获取到msgService");
+            }
+
+            // 内核的 forwardMsg 是 C++ 实现，attributeMap 传 null 会在 JNI 回调里 JniAbort 直接崩进程，
+            // 「直接复读」不带头像/气泡属性时用空 map 表示即可。
+            if (attributeMap == null) {
+                attributeMap = new java.util.HashMap<>();
+            }
+
+            java.util.ArrayList<Long> forwardIds = new java.util.ArrayList<Long>();
+            forwardIds.add(msgId);
+
+            java.util.ArrayList<Contact> contacts = new java.util.ArrayList<Contact>();
+            contacts.add(contact);
 
             Method forwardMsgMethod = ReflectUtils.findMethod(msgService.getClass(), "forwardMsg", 5);
             if (forwardMsgMethod != null) {
@@ -349,7 +435,7 @@ public class MsgTool {
                         return false;
                     }
                     if (videoFile.length() >= 200L * 1024 * 1024) {
-                        LogUtils.d("MsgTool", "视频体积" + (videoFile.length() / 1024 / 1024) + "MB>=200MB，转为文件发送");
+                        // LogUtils.d("MsgTool", "视频体积" + (videoFile.length() / 1024 / 1024) + "MB>=200MB，转为文件发送");
                         msgElement = msgUtilApiImpl.createFileElement(videoPath);
                     } else {
                         msgElement = msgUtilApiImpl.createVideoElement(videoPath);
@@ -599,6 +685,45 @@ public class MsgTool {
         }
     }
 
+    /**
+     * 删除本地消息（并先把会话标记为已读）。
+     *
+     * @param contact   会话 Contact：chatType 1=好友 2=群
+     * @param msgIdList 要删除的消息 id 列表
+     */
+    public static boolean deleteMsg(Contact contact, List<Long> msgIdList) {
+        if (contact == null || msgIdList == null || msgIdList.isEmpty()) return false;
+        try {
+            Object service = getMsgServiceViaReflection();
+            if (service == null) {
+                LogUtils.e("MsgTool", "[deleteMsg] msgService is null");
+                return false;
+            }
+            ArrayList<Long> ids = new ArrayList<>(msgIdList);
+            Method setReadMethod = ReflectUtils.findMethod(service.getClass(), "setLocalMsgRead", 2);
+            Method deleteMethod = ReflectUtils.findMethod(service.getClass(), "deleteMsg", 3);
+            if (deleteMethod == null) return false;
+            setReadMethod.invoke(service, contact, null);
+            deleteMethod.invoke(service, contact, ids, null);
+            return true;
+        } catch (Throwable e) {
+            LogUtils.e("MsgTool", "[deleteMsg] error: " + e);
+            return false;
+        }
+    }
+
+    /**
+     * 按 uin/群号删除本地消息。
+     *
+     * @param peer      mtype 1 时为好友 uin，2 时为群号
+     * @param msgIdList 要删除的消息 id 列表
+     * @param mtype     1=好友 2=群
+     */
+    public static void deleteMsg(String peer, ArrayList<Long> msgIdList, int mtype) {
+        String peerUid = mtype == 1 ? FriendTool.getUidFromUin(peer) : peer;
+        deleteMsg(new Contact(mtype, peerUid, ""), msgIdList);
+    }
+
     public static void addLocalGrayTipMsg(Contact contact, String jsonStr, long busiId) {
         try {
             JsonGrayElement grayElement = new JsonGrayElement(busiId, jsonStr, "", false, null);
@@ -793,7 +918,7 @@ public class MsgTool {
                 return;
             }
             if (videoFile.length() >= 200L * 1024 * 1024) {
-                LogUtils.d("MsgTool", "泡泡视频体积" + (videoFile.length() / 1024 / 1024) + "MB>=200MB，转为文件发送");
+                // LogUtils.d("MsgTool", "泡泡视频体积" + (videoFile.length() / 1024 / 1024) + "MB>=200MB，转为文件发送");
                 sendFile(contact, localPath);
                 return;
             }

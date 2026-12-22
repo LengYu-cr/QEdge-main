@@ -6,11 +6,13 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.URL;
 import java.net.URLConnection;
+import java.util.regex.Pattern;
 
 import me.lengyu.qedge.coldrain.ColdRainCore;
 import me.lengyu.qedge.coldrain.ColdRainFeature;
 import me.lengyu.qedge.common.ModuleScope;
 import me.lengyu.qedge.plugin.bean.MsgData;
+import me.lengyu.qedge.utils.HostInfo;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.utils.qq.QQCurrentEnv;
 import me.lengyu.qedge.utils.qq.CookieTool;
@@ -22,23 +24,32 @@ import me.lengyu.qedge.utils.qq.FriendTool;
  */
 public class QueryFeature implements ColdRainFeature {
 
+    // shouldHandle 每条消息都会走，正则预编译避免重复 compile
+    private static final Pattern P_QID = Pattern.compile("查QID[0-9]+");
+    private static final Pattern P_DAREN = Pattern.compile("查达人[0-9]+");
+    private static final Pattern P_LEVEL = Pattern.compile("查等级[0-9]+");
+    private static final Pattern P_QUERY_INFO = Pattern.compile("查询信息[0-9]+");
+    private static final Pattern P_VISITOR = Pattern.compile("查访客[0-9]+");
+    private static final Pattern P_TASK = Pattern.compile("查任务[0-9]+");
+    private static final Pattern P_INFO = Pattern.compile("查信息[0-9]+");
+
     @Override
     public boolean shouldHandle(MsgData msgData) {
         String text = msgData.msg.trim();
         return text.equals("查询系统") ||
-            text.matches("查QID[0-9]+") ||
+            P_QID.matcher(text).matches() ||
             text.startsWith("查QID@") ||
-            text.matches("查达人[0-9]+") ||
+            P_DAREN.matcher(text).matches() ||
             text.startsWith("查达人@") ||
-            text.matches("查等级[0-9]+") ||
+            P_LEVEL.matcher(text).matches() ||
             text.startsWith("查等级@") ||
-            text.matches("查询信息[0-9]+") ||
+            P_QUERY_INFO.matcher(text).matches() ||
             text.startsWith("查询信息@") ||
-            text.matches("查访客[0-9]+") ||
+            P_VISITOR.matcher(text).matches() ||
             text.startsWith("查访客@") ||
-            text.matches("查任务[0-9]+") ||
+            P_TASK.matcher(text).matches() ||
             text.startsWith("查任务@") ||
-            text.matches("查信息[0-9]+") ||
+            P_INFO.matcher(text).matches() ||
             text.startsWith("查信息@");
     }
 
@@ -528,7 +539,9 @@ public class QueryFeature implements ColdRainFeature {
             uc.setRequestProperty("Accept", "application/json, text/plain,*/*");
             uc.setRequestProperty("qname-service", "976321:131072");
             uc.setRequestProperty("qname-space", "Production");
-            uc.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; V2166BA Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/109.0.5414.86 MQQBrowser/6.2 TBS/046715 Mobile Safari/537.36 V1_AND_SQ_8.9.83_4680_YYB_D QQ/8.9.83.12605 NetType/WIFI WebP/0.3.0 AppId/537178657 Pixel/1080 StatusBarHeight/100 SimpleUISwitch/0 QQTheme/1000 StudyMode/0 CurrentMode/0 CurrentFontScale/1.0 GlobalDensityScale/0.90000004 AllowLandscape/false InMagicWin/0");
+            uc.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; V2166BA Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/109.0.5414.86 MQQBrowser/6.2 TBS/046715 Mobile Safari/537.36 "
+                    + HostInfo.qua() + " QQ/" + HostInfo.versionName
+                    + " NetType/WIFI WebP/0.3.0 AppId/537178657 Pixel/1080 StatusBarHeight/100 SimpleUISwitch/0 QQTheme/1000 StudyMode/0 CurrentMode/0 CurrentFontScale/1.0 GlobalDensityScale/0.90000004 AllowLandscape/false InMagicWin/0");
             uc.setRequestProperty("Content-Type", "application/json;charset=UTF-8");
             uc.setRequestProperty("Origin", "https://qun.qq.com");
             uc.setRequestProperty("Sec-Fetch-Site", "same-origin");

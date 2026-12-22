@@ -2,17 +2,28 @@ package me.lengyu.qedge.utils.qq;
 
 import android.content.Context;
 import android.os.Bundle;
+import android.os.Message;
 import org.json.JSONObject;
 import org.json.JSONArray;
 import org.json.JSONException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.HashMap;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.Random;
 import java.lang.reflect.Method;
 import com.tencent.image.utils.PicFormatUtils;
+import java.io.File;
 import java.io.FileInputStream;
+import java.util.UUID;
+import com.tencent.mobileqq.app.ThreadManagerV2;
+import com.tencent.mobileqq.highway.protocol.Bdh_extinfo;
+import com.tencent.mobileqq.pb.ByteStringMicro;
+import com.tencent.mobileqq.transfile.BDHCommonUploadProcessor;
+import com.tencent.mobileqq.transfile.FileMsg;
+import com.tencent.mobileqq.transfile.TransProcessorHandler;
 import com.tencent.mobileqq.transfile.api.ITransFileController;
 import com.tencent.mobileqq.transfile.TransferRequest;
 import mqq.app.AppRuntime;
@@ -43,6 +54,7 @@ import me.lengyu.qedge.plugin.bean.JointGroup;
 import me.lengyu.qedge.plugin.bean.BlackUser;
 import me.lengyu.qedge.utils.proto.PacketHelper;
 import me.lengyu.qedge.utils.proto.packetListener;
+import me.lengyu.qedge.utils.ReflectUtils;
 import me.lengyu.qedge.utils.Toasts;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.common.ModuleScope;
@@ -176,6 +188,8 @@ public class ExtraTool {
         return result.get();
     }
 
+    /** 上传图片到 小程序分享 */
+
     public static String uploadImage(String filepath) {
         
         CountDownLatch latch = new CountDownLatch(1);
@@ -203,6 +217,270 @@ public class ExtraTool {
             return "";
         }
         return imageUrl.get();
+    }
+
+    /** 图片上传通道 */
+    private static final int PIC_CHANNEL_OCR = 0;
+    private static final int PIC_CHANNEL_QUN_HOMEWORK = 1;
+    private static final int PIC_CHANNEL_XSJ = 2;
+
+    /** 小世界图床统一访问域名 */
+    private static final String XSJ_CDN_HOST = "https://cdn.xsj.qq.com";
+
+    /** 图片上传等待者，handler 拿到 URL 后回调 */
+    private static final class PicUploadWaiter {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final int channel;
+        volatile String url = "";
+
+        PicUploadWaiter(int channel) {
+            this.channel = channel;
+        }
+    }
+
+    private static final Object PIC_HANDLER_LOCK = new Object();
+    private static final Map<Long, PicUploadWaiter> PIC_UPLOAD_WAITERS = new HashMap<>();
+    private static TransProcessorHandler picUploadHandler;
+
+    /**
+     * 通过 QQ OCR 上传通道上传图片（也可上传文件），返回图片 URL，失败返回空串。
+     */
+    public static String uploadOcrPic(String filepath) {
+        if (filepath == null || !new File(filepath).exists()) {
+            return "";
+        }
+        ITransFileController controller = obtainTransFileController();
+        if (controller == null) {
+            return "";
+        }
+
+        String uin = QQCurrentEnv.getCurrentUin();
+        TransferRequest request = new TransferRequest();
+        request.mFileType = 24;
+        request.mCommandId = 76;
+        request.mRichTag = "picorcupload";
+        request.mLocalPath = filepath;
+        request.mUniseq = System.currentTimeMillis();
+        request.mIsUp = true;
+        request.mSelfUin = uin;
+        request.mPeerUin = uin;
+        request.mExtentionInfo = buildCommFileExtInfo(UUID.randomUUID().toString());
+
+        return awaitPicUpload(controller, request, PIC_CHANNEL_OCR);
+    }
+
+    /**
+     * 通过 QQ 群作业图片通道上传图片，返回图片 URL，失败返回空串。
+     * groupUin 传菜单回调里的群号。
+     */
+    public static String uploadQunHomeworkPic(String filepath, String groupUin) {
+        if (filepath == null || !new File(filepath).exists()) {
+            return "";
+        }
+        if (groupUin == null || groupUin.isEmpty()) {
+            return "";
+        }
+        ITransFileController controller = obtainTransFileController();
+        if (controller == null) {
+            return "";
+        }
+
+        TransferRequest request = new TransferRequest();
+        request.mSelfUin = QQCurrentEnv.getCurrentUin();
+        request.mPeerUin = groupUin;
+        request.mFileType = 24;
+        request.mCommandId = 2018;
+        request.mRichTag = "qedge_image_host";
+        request.mUniseq = System.nanoTime();
+        request.mIsUp = true;
+        request.mLocalPath = filepath;
+        // 群作业通道要求 uuid 带文件后缀
+        int dot = filepath.lastIndexOf(".");
+        String ext = dot > 0 ? filepath.substring(dot) : "";
+        request.mExtentionInfo = buildCommFileExtInfo(UUID.randomUUID().toString() + ext);
+
+        return awaitPicUpload(controller, request, PIC_CHANNEL_QUN_HOMEWORK);
+    }
+
+    /**
+     * 通过 QQ 小世界（电商图片）通道上传图片，返回可访问的 cdn.xsj.qq.com 链接，失败返回空串。
+     */
+    public static String uploadXsjPic(String filepath) {
+        if (filepath == null || !new File(filepath).exists()) {
+            return "";
+        }
+        ITransFileController controller = obtainTransFileController();
+        if (controller == null) {
+            return "";
+        }
+
+        int dot = filepath.lastIndexOf(".");
+        String ext = dot > 0 ? filepath.substring(dot) : ".jpg";
+
+        TransferRequest request = new TransferRequest();
+        request.mIsUp = true;
+        request.mCommandId = 2006;
+        request.mLocalPath = filepath;
+        request.mUniseq = System.currentTimeMillis() + (long) (Math.random() * 10000);
+        request.mPeerUin = "0";
+        request.mSelfUin = QQCurrentEnv.getCurrentUin();
+        request.mFileType = 24;
+        request.mExtentionInfo = buildCommFileExtInfo(
+                "app/ecommerce_" + System.currentTimeMillis() + ext);
+
+        return awaitPicUpload(controller, request, PIC_CHANNEL_XSJ);
+    }
+
+    /** 不管返回什么域名，统一替换成小世界 CDN 域名，路径保持不变 */
+    private static String toXsjCdnUrl(String url) {
+        if (url == null || url.isEmpty()) {
+            return "";
+        }
+        String path;
+        int schemeEnd = url.indexOf("://");
+        if (schemeEnd >= 0) {
+            int slash = url.indexOf('/', schemeEnd + 3);
+            path = slash >= 0 ? url.substring(slash) : "/";
+        } else if (url.startsWith("/")) {
+            path = url;
+        } else {
+            int slash = url.indexOf('/');
+            path = slash >= 0 ? url.substring(slash) : "/" + url;
+        }
+        return XSJ_CDN_HOST + path;
+    }
+
+    private static ITransFileController obtainTransFileController() {
+        AppRuntime appRuntime = (AppRuntime) QQCurrentEnv.getAppRuntime();
+        if (appRuntime == null) {
+            return null;
+        }
+        return appRuntime.getRuntimeService(ITransFileController.class, "");
+    }
+
+    private static byte[] buildCommFileExtInfo(String uuid) {
+        Bdh_extinfo.CommFileExtReq extReq = new Bdh_extinfo.CommFileExtReq();
+        extReq.uint32_action_type.set(0);
+        extReq.bytes_uuid.set(ByteStringMicro.copyFromUtf8(uuid));
+        return extReq.toByteArray();
+    }
+
+    private static String awaitPicUpload(ITransFileController controller, TransferRequest request, int channel) {
+        ensurePicUploadHandler(controller);
+        PicUploadWaiter waiter = new PicUploadWaiter(channel);
+        long uniseq = request.mUniseq;
+        synchronized (PIC_UPLOAD_WAITERS) {
+            PIC_UPLOAD_WAITERS.put(uniseq, waiter);
+        }
+        try {
+            if (!controller.transferAsync(request)) {
+                return "";
+            }
+            waiter.latch.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            synchronized (PIC_UPLOAD_WAITERS) {
+                PIC_UPLOAD_WAITERS.remove(uniseq);
+            }
+        }
+        return waiter.url;
+    }
+
+    private static void ensurePicUploadHandler(ITransFileController controller) {
+        synchronized (PIC_HANDLER_LOCK) {
+            if (picUploadHandler != null) {
+                return;
+            }
+            picUploadHandler = new TransProcessorHandler(ThreadManagerV2.getSubThreadLooper()) {
+                @Override
+                public void handleMessage(Message msg) {
+                    if (msg.obj == null) {
+                        return;
+                    }
+                    if (msg.what != FileMsg.STATUS_SEND_FINISHED
+                            && msg.what != FileMsg.STATUS_SEND_AND_SAVE_FINISHED
+                            && msg.what != FileMsg.STATUS_SEND_FAILED) {
+                        return;
+                    }
+                    long uniseq = readUniseq(msg.obj);
+                    PicUploadWaiter waiter;
+                    synchronized (PIC_UPLOAD_WAITERS) {
+                        waiter = PIC_UPLOAD_WAITERS.get(uniseq);
+                    }
+                    if (waiter == null) {
+                        return;
+                    }
+                    if (msg.what == FileMsg.STATUS_SEND_FAILED) {
+                        LogUtils.e("ExtraTool", "图片上传失败 uniseq=" + uniseq
+                                + ", errorCode=" + ReflectUtils.getFieldValue(msg.obj, "errorCode"));
+                        finishPicUpload(uniseq, waiter, "");
+                        return;
+                    }
+                    String url = parsePicDownloadUrl(msg.obj, waiter.channel);
+                    if (url.isEmpty()) {
+                        // 中间态还没有 URL，继续等最终回调
+                        return;
+                    }
+                    if (waiter.channel == PIC_CHANNEL_XSJ) {
+                        url = toXsjCdnUrl(url);
+                    }
+                    finishPicUpload(uniseq, waiter, url);
+                }
+            };
+            picUploadHandler.addFilter(BDHCommonUploadProcessor.class);
+            controller.addHandle(picUploadHandler);
+        }
+    }
+
+    private static void finishPicUpload(long uniseq, PicUploadWaiter waiter, String url) {
+        synchronized (PIC_UPLOAD_WAITERS) {
+            PIC_UPLOAD_WAITERS.remove(uniseq);
+        }
+        waiter.url = url;
+        waiter.latch.countDown();
+    }
+
+    private static long readUniseq(Object fileMsgObj) {
+        if (fileMsgObj instanceof FileMsg) {
+            return ((FileMsg) fileMsgObj).uniseq;
+        }
+        Object value = ReflectUtils.getFieldValue(fileMsgObj, "uniseq");
+        return value instanceof Long ? (Long) value : -1L;
+    }
+
+    private static String parsePicDownloadUrl(Object fileMsgObj, int channel) {
+        byte[] bytes;
+        if (fileMsgObj instanceof FileMsg) {
+            bytes = ((FileMsg) fileMsgObj).bdhExtendInfo;
+        } else {
+            Object value = ReflectUtils.getFieldValue(fileMsgObj, "bdhExtendInfo");
+            bytes = value instanceof byte[] ? (byte[]) value : null;
+        }
+        if (bytes == null || bytes.length == 0) {
+            return "";
+        }
+        try {
+            if (channel == PIC_CHANNEL_QUN_HOMEWORK || channel == PIC_CHANNEL_XSJ) {
+                Bdh_extinfo.UploadPicExtInfo info = new Bdh_extinfo.UploadPicExtInfo();
+                info.mergeFrom(bytes, 0, bytes.length);
+                if (!info.bytes_download_url.has()) {
+                    return "";
+                }
+                ByteStringMicro qunHwUrl = info.bytes_download_url.get();
+                return qunHwUrl == null ? "" : qunHwUrl.toStringUtf8();
+            }
+            Bdh_extinfo.CommFileExtRsp rsp = new Bdh_extinfo.CommFileExtRsp();
+            rsp.mergeFrom(bytes);
+            if (!rsp.bytes_download_url.has()) {
+                return "";
+            }
+            ByteStringMicro ocrUrl = rsp.bytes_download_url.get();
+            return ocrUrl == null ? "" : ocrUrl.toStringUtf8();
+        } catch (Throwable t) {
+            LogUtils.e("ExtraTool", "解析图床结果失败: " + t);
+            return "";
+        }
     }
 
     public static boolean uploadTroopCover(String qun, String filepath) {
@@ -556,6 +834,7 @@ public class ExtraTool {
     
     public static void setGroupShortcutBar(String name, String desc, String link, String qun, String cover) {
         try {
+            //{"1":38667,"2":0,"3":0,"4":{"1":935100470,"2":{"1":"1109937557","3":3,"4":"哔哩哔哩","5":"https:\/\/miniapp.gtimg.cn\/public\/appicon\/51f90239b78a2e4994c11215f4c4ba15_200.jpg","6":"bilibili（哔哩哔哩）是基于视频分享的互联网社区，官方小程序集结海量精彩内容，致力于ACG等娱乐领域内原创及二创的内容传播。","7":"mqqapi:\/\/microapp\/open?url=https:\/\/m.q.qq.com\/a\/p\/1109937557"},"3":1},"6":"android <当前版本>"}
             JSONObject packet = new JSONObject();
             packet.put("1", 38667);
             packet.put("2", 0);
@@ -565,22 +844,24 @@ public class ExtraTool {
             inner4.put("1", Long.parseLong(qun));
 
             JSONObject inner2 = new JSONObject();
-            inner2.put("1", String.valueOf(1000000000 + new Random().nextInt(100000000)));
-            inner2.put("3", 3);
+            inner2.put("1", String.valueOf(10000 + new Random().nextInt(90000)));
+            inner2.put("2", "0");
+            inner2.put("3", 4);
             inner2.put("4", name);
             inner2.put("5", cover);
-            inner2.put("6", desc);
+            // inner2.put("6", desc);
             inner2.put("7", link);
-
+            inner2.put("8", System.currentTimeMillis()/1000);
+            
             inner4.put("2", inner2);
             inner4.put("3", 1);
-
             packet.put("4", inner4);
             packet.put("6", "android " + HostInfo.versionName);
-
+            // LogUtils.d("ExtraTool", "设置群快捷栏显示: " + packet.toString());
             PacketHelper.sendPacket("OidbSvcTrpcTcp.0x970b_0", packet, new packetListener() {
                 @Override
                 public void onResult(boolean success, JSONObject json) {
+                    // LogUtils.d("ExtraTool", "设置群快捷栏显示结果: " + json.toString());
                     if (success) {
                         // Toasts.toast("设置群快捷栏显示成功");
                     } else {
@@ -855,7 +1136,7 @@ public class ExtraTool {
             obj4.put("22", new JSONObject());
             obj4.put("23", new JSONObject());
             json.put("4", obj4);
-            LogUtils.d("ExtraTool", "发送小程序卡片: " + json.toString());
+            // LogUtils.d("ExtraTool", "发送小程序卡片: " + json.toString());
             PacketHelper.sendPacket("OidbSvc.0xb77_9", json, new packetListener() {
                 @Override
                 public void onResult(boolean success, JSONObject json) {
@@ -1425,6 +1706,183 @@ public class ExtraTool {
     }
 
     /**
+     * 获取群文件下载直链。
+     * 走 OidbSvc.0x6d6_2 (oidb_0x6d6.DownloadFileReqBody) 向服务器申请下载令牌，
+     * 再把回包里的 download_dns/download_ip 与 bytes_download_url(令牌) 拼成 https 直链。
+     *
+     * 请求体(与抓包一致)：
+     * {"1":1750,"2":2,"4":{"3":{"1":群号,"2":3,"3":102,"4":"/uuid"}},"12":1}
+     * 回包 4.3 = DownloadFileRspBody：
+     * 1 ret_code / 2 ret_msg / 4 download_ip / 5 download_dns / 6 bytes_download_url(令牌)
+     *
+     * @param groupCode 群号 (MsgRecord.peerUin)
+     * @param fileUuid  群文件 uuid (FileElement.fileUuid)
+     * @param fname     链接 fname 参数，一般传 FileElement.filePath；为空则用 /uuid
+     * @return 完整下载直链，失败返回空串
+     */
+    public static String getGroupFileUrl(long groupCode, String fileUuid, String fname) {
+        try {
+            if (groupCode <= 0 || fileUuid == null || fileUuid.isEmpty()) return "";
+            String fileId = fileUuid.startsWith("/") ? fileUuid : "/" + fileUuid;
+
+            // ---- DownloadFileReqBody (4.3) ----
+            JSONObject downloadReq = new JSONObject();
+            downloadReq.put("1", groupCode);  // uint64_group_code
+            downloadReq.put("2", 3);          // uint32_app_id
+            downloadReq.put("3", 102);        // uint32_bus_id: 群文件
+            downloadReq.put("4", fileId);     // str_file_id
+
+            JSONObject body = new JSONObject();
+            body.put("3", downloadReq);
+
+            // ---- ReqBody ----
+            JSONObject packet = new JSONObject();
+            packet.put("1", 1750);            // 0x6d6
+            packet.put("2", 2);               // 下载子命令
+            packet.put("4", body);
+            packet.put("12", 1);
+
+            // fetchPacket 内部会阻塞等待回包，必须放在 IO 线程调用
+            String response = fetchPacket("OidbSvc.0x6d6_2", packet);
+            if (response == null || response.isEmpty()) return "";
+
+            JSONObject result = new JSONObject(response);
+            JSONObject r4 = result.optJSONObject("4");
+            JSONObject rsp = r4 != null ? r4.optJSONObject("3") : null;
+            if (rsp == null) {
+                LogUtils.e("ExtraTool", "获取群文件链接失败, 回包无 4.3: " + response);
+                return "";
+            }
+
+            long retCode = rsp.optLong("1", -1);
+            if (retCode != 0) {
+                LogUtils.e("ExtraTool", "获取群文件链接失败 ret=" + retCode
+                        + " msg=" + rsp.optString("2", ""));
+                return "";
+            }
+
+            String ip = rsp.optString("4", "");        // download_ip
+            String dns = rsp.optString("5", "");       // download_dns
+            String token = rsp.optString("6", "");     // bytes_download_url
+            // 二进制字段 ProtoData 会转成 "hex->xxxx"，这里还原成纯 hex 令牌
+            if (token.startsWith("hex->")) {
+                token = token.substring(5);
+            }
+            token = token.toLowerCase();
+
+            String host = dns.isEmpty() ? ip : dns;
+            if (host.isEmpty() || token.isEmpty()) return "";
+
+            String name = (fname == null || fname.isEmpty()) ? fileId : fname;
+            // fname 里允许出现 /（群文件目录路径），其余字符做百分号编码，避免中文/空格破坏 URL
+            String encodedName = android.net.Uri.encode(name, "/");
+
+            return (dns.isEmpty() ? "http://" : "https://") + host
+                    + "/ftn_handler/" + token + "/?fname=" + encodedName;
+        } catch (Exception e) {
+            LogUtils.e("ExtraTool", "获取群文件链接异常: " + e.getMessage());
+            return "";
+        }
+    }
+
+    /**
+     * 获取私聊/C2C 文件下载直链。
+     *
+     * 走 OidbSvcTrpcTcp.0xe37_1200：
+     * 请求 4.14：10=接收方(自己)uid，20=fileUuid，30=2，60=fileSubId(下载令牌)，601=0
+     * 回包 4.14.30：20=ip，40=端口，50=路径(含 rkey)，60=备用ip，80=https端口，90=https域名
+     *
+     * @param fileUuid  FileElement.fileUuid（形如 md5_uuid）
+     * @param fileSubId FileElement.fileSubId（下载令牌）
+     */
+    public static String getC2CFileUrl(String fileUuid, String fileSubId) {
+        try {
+            if (fileUuid == null || fileUuid.isEmpty()) return "";
+            String selfUid = QQCurrentEnv.getCurrentUid();
+            if (selfUid == null || selfUid.isEmpty()) {
+                LogUtils.e("ExtraTool", "获取私聊文件链接失败: 未取到自身uid");
+                return "";
+            }
+
+            // ---- Body (4.14) ----
+            JSONObject inner = new JSONObject();
+            inner.put("10", selfUid);       // receiver_uid：接收方(自己)
+            inner.put("20", fileUuid);      // file_uuid
+            inner.put("30", 2);             // type
+            if (fileSubId != null && !fileSubId.isEmpty()) {
+                inner.put("60", fileSubId); // file_hash：下载令牌
+            }
+            inner.put("601", 0);            // t2
+
+            // ---- 0xe37_1200 消息体 (4) ----
+            JSONObject body = new JSONObject();
+            body.put("1", 1200);            // sub_command
+            body.put("2", 1);
+            body.put("14", inner);
+            body.put("101", 3);
+            body.put("102", 104);
+            body.put("200", 1);
+            body.put("99999", new JSONObject().put("90200", 1));
+
+            // ---- 外层 Packet ----
+            JSONObject packet = new JSONObject();
+            packet.put("1", 3639);          // 0xe37
+            packet.put("2", 1200);
+            packet.put("4", body);
+            packet.put("12", 0);
+
+            // fetchPacket 内部会阻塞等待回包，必须放在 IO 线程调用
+            String response = fetchPacket("OidbSvcTrpcTcp.0xe37_1200", packet);
+            if (response == null || response.isEmpty()) return "";
+
+            JSONObject result = new JSONObject(response);
+            JSONObject r4 = result.optJSONObject("4");
+            JSONObject rsp = r4 != null ? r4.optJSONObject("14") : null;
+            if (rsp == null) {
+                LogUtils.e("ExtraTool", "获取私聊文件链接失败, 回包无 4.14: " + response);
+                return "";
+            }
+
+            JSONObject addr = rsp.optJSONObject("30");
+            if (addr == null) {
+                LogUtils.e("ExtraTool", "获取私聊文件链接失败 state=" + rsp.optInt("10", -1)
+                        + " msg=" + rsp.optString("20", "") + " 回包=" + response);
+                return "";
+            }
+
+            String ssoHost = addr.optString("90", "");   // https 域名
+            String path = addr.optString("50", "");      // 路径(含 rkey)
+            String ip = addr.optString("20", "");        // 服务器 ip
+            String ipPort = addr.optString("40", "");    // ip 端口
+            if (path.isEmpty()) {
+                LogUtils.e("ExtraTool", "获取私聊文件链接失败, 回包无下载路径: " + response);
+                return "";
+            }
+
+            String url;
+            if (!ssoHost.isEmpty()) {
+                url = "https://" + ssoHost + path;
+            } else if (!ip.isEmpty()) {
+                url = "http://" + ip + (ipPort.isEmpty() ? "" : ":" + ipPort) + path;
+            } else {
+                LogUtils.e("ExtraTool", "获取私聊文件链接失败, 回包无域名/ip: " + response);
+                return "";
+            }
+
+            // 追加客户端固定参数（与 QQ 自身下载时拼接的一致）
+            if (!url.contains("isthumb=")) {
+                url += "&isthumb=0";
+            }
+            url += "&client_proto=qq&client_appid=537395438&client_type=android"
+                    + "&client_ver=9.3.70&client_down_type=auto&client_aio_type=unk";
+            return url;
+        } catch (Exception e) {
+            LogUtils.e("ExtraTool", "获取私聊文件链接异常: " + e.getMessage());
+            return "";
+        }
+    }
+
+    /**
      * 提取视频中的音频（调用 QQ 内置 FFmpeg，输出 aac 编码的 .m4a 文件）
      *
      * @param context   上下文，一般传 HostInfo.getContext()
@@ -1601,6 +2059,67 @@ public class ExtraTool {
         } catch (Throwable t) {
             LogUtils.e("ExtraTool", "GetCard error: " + t.getMessage());
             return null;
+        }
+    }
+
+    /** 分享卡 appid（QQ 音乐分享卡模板） */
+    private static final int SHARE_CARD_APP_ID = 100446242;
+
+    /**
+     * 发送 QQ 分享卡（结构化消息）到群聊，走 OidbSvc.0xdc2_34。
+     *
+     * @param groupUin 目标群号（PB 字段 4.1.11 / 4.2.2）
+     * @param title    卡片标题（PB 字段 4.1.12.10）
+     * @param desc     卡片描述（PB 字段 4.1.12.11），传空则用标题
+     * @param prompt   卡片下方提示文案（PB 字段 4.1.12.12），传空则用「[分享] 标题」
+     * @param jumpUrl  点击跳转链接（PB 字段 4.1.12.13）
+     * @param coverUrl 封面图地址（PB 字段 4.1.12.14）
+     * @return 是否发送成功（有回包即视为成功）
+     */
+    public static boolean sendShareCard(String groupUin, String title, String desc,
+                                        String prompt, String jumpUrl, String coverUrl) {
+        try {
+            if (groupUin == null || groupUin.trim().isEmpty()) return false;
+            long group = Long.parseLong(groupUin.trim());
+            String safeTitle = title == null ? "" : title;
+
+            JSONObject inner = new JSONObject();
+            inner.put("1", SHARE_CARD_APP_ID);
+            inner.put("2", 1);
+            inner.put("3", 0);
+            JSONObject gameFlag = new JSONObject();
+            gameFlag.put("1", 1);
+            inner.put("5", gameFlag);
+            inner.put("11", group);
+
+            JSONObject card = new JSONObject();
+            card.put("1", 1);
+            card.put("10", safeTitle);
+            card.put("11", desc == null || desc.trim().isEmpty() ? safeTitle : desc);
+            card.put("12", prompt == null || prompt.trim().isEmpty() ? "[分享] " + safeTitle : prompt);
+            card.put("13", jumpUrl == null ? "" : jumpUrl);
+            card.put("14", coverUrl == null ? "" : coverUrl);
+            inner.put("12", card);
+
+            JSONObject target = new JSONObject();
+            target.put("1", 1);
+            target.put("2", group);
+
+            JSONObject body = new JSONObject();
+            body.put("1", inner);
+            body.put("2", target);
+
+            JSONObject json = new JSONObject();
+            json.put("1", 3522);
+            json.put("2", 34);
+            json.put("4", body);
+            json.put("6", "android " + HostInfo.versionName);
+
+            String response = fetchPacket("OidbSvc.0xdc2_34", json);
+            return response != null && !response.isEmpty();
+        } catch (Throwable t) {
+            LogUtils.e("ExtraTool", "sendShareCard error: " + t.getMessage());
+            return false;
         }
     }
 

@@ -171,7 +171,7 @@ public class PluginManager {
             // LogUtils.e("[DEBUG-PLUGIN]", "DP-003 ERROR: " + e.getMessage());
             // LogUtils.e("[DEBUG-PLUGIN]", e);
             Toasts.showCustomToast("QEdge：Java插件[" + plugin.getName() + "]加载异常：请检查日志");
-            e.printStackTrace();
+            LogUtils.e("PluginManager", "插件 " + plugin.getName() + " 加载异常: " + e.getMessage());
             PluginError.evalError(e, plugin);
             return false;
         }

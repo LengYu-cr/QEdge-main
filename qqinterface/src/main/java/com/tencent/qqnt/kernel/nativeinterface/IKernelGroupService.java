@@ -18,6 +18,11 @@ public interface IKernelGroupService {
 
     long addKernelGroupListener(IKernelGroupListener iKernelGroupListener);
 
+    */
+
+    long addKernelGroupListener(IKernelGroupListener iKernelGroupListener);
+
+    /*
     void applyTeamUp(TeamUpApplyReq teamUpApplyReq, IOperateCallback iOperateCallback);
 
     void batchQueryCachedGroupDetailInfo(BatchQueryCachedGroupDetailInfoReq batchQueryCachedGroupDetailInfoReq, IBatchQueryCachedGroupDetailInfoCallback iBatchQueryCachedGroupDetailInfoCallback);

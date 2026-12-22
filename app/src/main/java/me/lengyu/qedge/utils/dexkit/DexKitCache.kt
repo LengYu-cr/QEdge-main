@@ -10,6 +10,7 @@ import org.luckypray.dexkit.wrap.DexClass
 import org.luckypray.dexkit.wrap.DexMethod
 import java.io.File
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 
 object DexKitCache {
 
@@ -27,7 +28,11 @@ object DexKitCache {
      */
     private const val FINGERPRINT_KEY = "__host_apk__"
 
-    var cacheMap = mutableMapOf<String, String>()
+    /**
+     * 并发容器：查找线程写入、hook 线程读取，避免 HashMap 并发读写导致的结构错乱。
+     * 值均为非 null 字符串（NOT_FOUND 用空串表示），与 ConcurrentHashMap 约束一致。
+     */
+    var cacheMap: MutableMap<String, String> = ConcurrentHashMap()
 
     private val cacheFile by lazy {
         File(
@@ -81,6 +86,33 @@ object DexKitCache {
         return getDescriptor(key)?.let {
             DexMethod(it).getMethodInstance(me.lengyu.qedge.utils.ReflectUtils.hostClassLoader)
         } ?: throw NoSuchMethodException(key)
+    }
+
+    /**
+     * 多结果 key 的缓存格式：描述符以换行分隔存储。
+     * 统一用 [MULTI_SUFFIX] 结尾的 key 区分单结果与多结果，
+     * 与 DexKitFinder 的多结果查找分支保持一致。
+     */
+    const val MULTI_SUFFIX = "#MULTI"
+
+    /** 把一组描述符写入多结果 key；空列表不写，保持「已查找但无结果」语义 */
+    @JvmStatic
+    fun putMethods(key: String, descriptors: List<String>) {
+        if (descriptors.isEmpty()) return
+        cacheMap[key] = descriptors.joinToString("\n")
+    }
+
+    /** 读取多结果 key 的全部方法；任意环境异常都返回空列表 */
+    @JvmStatic
+    fun getMethods(key: String): List<Method> {
+        val raw = cacheMap[key]
+        if (raw.isNullOrEmpty()) return emptyList()
+        val cl = me.lengyu.qedge.utils.ReflectUtils.hostClassLoader ?: return emptyList()
+        return raw.split("\n").mapNotNull { descriptor ->
+            runCatching {
+                DexMethod(descriptor).getMethodInstance(cl)
+            }.getOrNull()
+        }
     }
 
     /**

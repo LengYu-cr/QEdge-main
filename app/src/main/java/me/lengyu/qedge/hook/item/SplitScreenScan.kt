@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseApiHookItem
 import me.lengyu.qedge.hook.base.Listener
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -48,8 +48,11 @@ object SplitScreenScan : BaseApiHookItem<Listener>(), DexKitTask {
     /** 扫码路由（QQ 源码中 k() 里的字面量，稳定） */
     private const val SCAN_ROUTE = "/qrscan/scanner"
 
-    /** 扫一扫 Activity（Manifest 声明，类名未被混淆） */
-    private const val SCAN_ACTIVITY = "com.tencent.mobileqq.olympic.activity.QQScanActivity"
+    /** 扫一扫 Activity（QQ / TIM 的 Manifest 声明类名不同） */
+    private val SCAN_ACTIVITIES = listOf(
+        "com.tencent.mobileqq.olympic.activity.QQScanActivity",
+        "com.tencent.mobileqq.qrscan.activity.ScannerActivity"
+    )
 
     private fun isEnabled() = ModuleConfig.getBoolean("split_screen_scan", false)
 
@@ -81,7 +84,7 @@ object SplitScreenScan : BaseApiHookItem<Listener>(), DexKitTask {
 
         val checkMethod = findSplitScreenCheckMethod(launchMethod.declaringClass) ?: return
 
-        HookUtils.hookBefore(checkMethod) { param ->
+        checkMethod.hookBefore { param ->
             if (!isEnabled()) return@hookBefore
             param.setResult(true)
         }
@@ -89,27 +92,27 @@ object SplitScreenScan : BaseApiHookItem<Listener>(), DexKitTask {
 
     /** 扫一扫 Activity 继承来的 isInMultiWindow() → 对扫一扫 Activity 强制返回 false */
     private fun hookScanActivityMultiWindow() {
-        try {
-            val classLoader = ReflectUtils.hostClassLoader ?: javaClass.classLoader
-            val scanActivity = classLoader.loadClass(SCAN_ACTIVITY)
-            // 该方法继承自父类，需沿继承链向上找到真正声明它的类
-            val method = findMethodUpwards(scanActivity, "isInMultiWindow", 0)
-            if (method == null) {
-                LogUtils.e(TAG, "no isInMultiWindow() in ${scanActivity.name} hierarchy")
-                return
+        val classLoader = ReflectUtils.hostClassLoader ?: javaClass.classLoader
+        var hooked = false
+        for (className in SCAN_ACTIVITIES) {
+            val scanActivity = try {
+                classLoader.loadClass(className)
+            } catch (_: Throwable) {
+                continue
             }
+            // 该方法继承自父类，需沿继承链向上找到真正声明它的类
+            val method = findMethodUpwards(scanActivity, "isInMultiWindow", 0) ?: continue
             method.isAccessible = true
-            // LogUtils.i(TAG, "isInMultiWindow declared in ${method.declaringClass.name}")
-            HookUtils.hookBefore(method) { param ->
+            method.hookBefore { param ->
                 if (!isEnabled()) return@hookBefore
-                // 声明类可能是 QQ 的公共父类，必须限定只对扫一扫 Activity 生效
+                // 声明类可能是公共父类，必须限定只对扫一扫 Activity 生效
                 val self = param.thisObject
                 if (self == null || !scanActivity.isInstance(self)) return@hookBefore
                 param.setResult(false)
             }
-        } catch (e: Throwable) {
-            LogUtils.e(TAG, "hook QQScanActivity.isInMultiWindow failed: ${e.message}")
+            hooked = true
         }
+        if (!hooked) LogUtils.e(TAG, "no scan activity isInMultiWindow() found")
     }
 
     /** 沿继承链向上查找声明指定签名方法的类（含本类，最先命中即声明类） */

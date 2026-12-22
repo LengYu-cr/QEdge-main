@@ -10,13 +10,15 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 
 public class ProtoData {
     private static final String HEX_PREFIX = "hex->";
-    private final HashMap<Integer, List<Object>> values = new HashMap<>();
+    private static final int MAX_DEPTH = 32;
+    private final LinkedHashMap<Integer, List<Object>> values = new LinkedHashMap<>();
 
     public static String bytesToHex(byte[] bytes) {
         StringBuilder sb = new StringBuilder();
@@ -82,127 +84,114 @@ public class ProtoData {
     }
 
     public void fromBytes(byte[] b) {
-        try {
-            b = getUnpPackage(b);
-            if (b == null || b.length == 0) return;
-            CodedInputStream in = CodedInputStream.newInstance(b);
-            while (in.getBytesUntilLimit() > 0) {
-                int tag = in.readTag();
-                int fieldNumber = tag >>> 3;
-                int wireType = tag & 7;
-                if (wireType == 4 || wireType == 3 || wireType > 5) {
-                    return;
-                }
-                switch (wireType) {
-                    case 0:
-                        putValue(fieldNumber, in.readInt64());
-                        break;
-                    case 1:
-                        putValue(fieldNumber, in.readRawVarint64());
-                        break;
-                    case 2: {
-                        byte[] subBytes = in.readByteArray();
-                        try {
-                            String decoded = new String(subBytes, StandardCharsets.UTF_8);
-                            byte[] reEncoded = decoded.getBytes(StandardCharsets.UTF_8);
-                            if (Arrays.equals(subBytes, reEncoded)) {
-                                // 纯可打印 ASCII 必然是字符串：uid(如 u_xxx)/url/名字。
-                                // 否则这类文本会被 protobuf 解析成“垃圾子消息”，
-                                // 上层只能拿到 {"6":...,"14":...} 这种 JSON，原始文本丢失。
-                                if (isPlainText(subBytes)) {
-                                    putValue(fieldNumber, decoded);
-                                } else {
-                                    ProtoData sub_data = new ProtoData();
-                                    sub_data.fromBytes(subBytes);
-                                    if (isLikelyString(sub_data, subBytes)) {
-                                        putValue(fieldNumber, decoded);
-                                    } else {
-                                        putValue(fieldNumber, sub_data);
-                                    }
-                                }
-                            } else {
-                                ProtoData sub_data = new ProtoData();
-                                sub_data.fromBytes(subBytes);
-                                putValue(fieldNumber, sub_data);
-                            }
-                        } catch (Exception e) {
-                            String decoded = new String(subBytes, StandardCharsets.UTF_8);
-                            byte[] reEncoded = decoded.getBytes(StandardCharsets.UTF_8);
-                            if (Arrays.equals(subBytes, reEncoded)) {
-                                putValue(fieldNumber, decoded);
-                            } else {
-                                putValue(fieldNumber, HEX_PREFIX + bytesToHex(subBytes));
-                            }
-                        }
-                        break;
-                    }
-                    case 5:
-                        putValue(fieldNumber, in.readFixed32());
-                        break;
-                    default:
-                        putValue(fieldNumber, "Unknown wireType: " + wireType);
-                        break;
-                }
-            }
-        } catch (Exception ignored) {
+        byte[] raw = getUnpPackage(b);
+        if (raw == null || raw.length == 0) {
+            return;
+        }
+        // 顶层保持宽容：WUP/OIDB 包常带 4 字节头或尾部填充，能解析多少算多少
+        ProtoData top = parseMessage(raw, 0, true);
+        if (top != null) {
+            values.putAll(top.values);
         }
     }
 
-    /** 全部字节都是可打印 ASCII 时按字符串处理，避免 uid/链接被误解析成子消息。 */
-    private static boolean isPlainText(byte[] bytes) {
-        if (bytes.length < 2) {
+    /**
+     * 解析一条 protobuf 消息。
+     *
+     * @param lenient true=宽容模式，遇到坏字节就停，保留已解析字段；
+     *                false=严格模式，必须完整消费全部字节且无异常，否则整条丢弃并返回 null
+     * @param depth   嵌套层级，防止二进制被误判后无限递归
+     * @return 解析结果，失败返回 null
+     */
+    private ProtoData parseMessage(byte[] raw, int depth, boolean lenient) {
+        if (depth > MAX_DEPTH) {
+            return null;
+        }
+        ProtoData out = new ProtoData();
+        CodedInputStream in = CodedInputStream.newInstance(raw);
+        int count = 0;
+        try {
+            while (!in.isAtEnd()) {
+                int tag = in.readTag();
+                int fieldNumber = tag >>> 3;
+                int wireType = tag & 7;
+                if (fieldNumber == 0) {
+                    return (lenient && count > 0) ? out : null;
+                }
+                switch (wireType) {
+                    case 0:
+                        out.putValue(fieldNumber, in.readInt64());
+                        break;
+                    case 1:
+                        // fixed64。原实现用 readRawVarint64 会读少/读多字节，导致后面全部错位
+                        out.putValue(fieldNumber, in.readFixed64());
+                        break;
+                    case 2:
+                        out.putLengthDelimited(fieldNumber, in.readByteArray(), depth + 1);
+                        break;
+                    case 5:
+                        out.putValue(fieldNumber, in.readFixed32());
+                        break;
+                    default:
+                        // 3/4 是 group，6/7 非法：不是普通字段，停
+                        return (lenient && count > 0) ? out : null;
+                }
+                count++;
+            }
+        } catch (Exception e) {
+            if (!lenient) {
+                return null;
+            }
+        }
+        return count > 0 ? out : null;
+    }
+
+    /**
+     * LEN 字段（wireType=2）的归属判断，三条路都无损：
+     * 文本 -> String；完整合法 -> 子消息；其余 -> 原始字节（hex-> 前缀）。
+     */
+    private void putLengthDelimited(int fieldNumber, byte[] raw, int depth) {
+        if (raw.length == 0) {
+            // 空 LEN 字段就是空串，别写成 "hex->"
+            putValue(fieldNumber, "");
+            return;
+        }
+        if (isTextual(raw)) {
+            putValue(fieldNumber, new String(raw, StandardCharsets.UTF_8));
+            return;
+        }
+        ProtoData sub = parseMessage(raw, depth, false);
+        if (sub != null) {
+            putValue(fieldNumber, sub);
+            return;
+        }
+        // 既不是文本、也解析不成完整消息 —— 这是二进制字段（下载 token、sha、cookie 等）。
+        // 必须原样保留，绝不能硬塞进子消息解析：64 字节 token 会被解成 {"14":..,"23052":..}
+        putValue(fieldNumber, HEX_PREFIX + bytesToHex(raw));
+    }
+
+    /**
+     * UTF-8 可逆且不含控制字符才认为是文本。
+     * 控制字符（tag/长度字节）出现说明这是消息而不是字符串；U+FFFD 说明 UTF-8 非法。
+     */
+    private static boolean isTextual(byte[] bytes) {
+        if (bytes.length == 0) {
             return false;
         }
-        for (byte value : bytes) {
-            int c = value & 0xFF;
-            if (c < 0x20 || c > 0x7E) {
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        if (!Arrays.equals(bytes, text.getBytes(StandardCharsets.UTF_8))) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') {
+                return false;
+            }
+            if (c == '\uFFFD') {
                 return false;
             }
         }
         return true;
-    }
-
-    private boolean isLikelyString(ProtoData parsed, byte[] originalBytes) {
-        if (parsed.values.isEmpty()) {
-            return true;
-        }
-
-        if (parsed.values.size() == 1) {
-            Integer firstField = parsed.values.keySet().iterator().next();
-            List<Object> values = parsed.values.get(firstField);
-
-            if (values.size() == 1) {
-                Object value = values.get(0);
-
-                if (value instanceof Number) {
-                    long num = ((Number) value).longValue();
-                    if (num > 1000000000000000000L) {
-                        return true;
-                    }
-
-                    if (firstField == 14 || firstField == 7 || firstField == 2) {
-                        return true;
-                    }
-                }
-
-                if (value instanceof ProtoData nested && nested.values.isEmpty()) {
-                    return true;
-                }
-            }
-        }
-
-        int totalValues = 0;
-        for (List<?> list : parsed.values.values()) {
-            totalValues += list.size();
-        }
-        if (totalValues <= 2) {
-            double fieldDensity = (double) totalValues / originalBytes.length;
-            if (fieldDensity < 0.1) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     public JSONObject toJSON() {
@@ -380,6 +369,31 @@ public class ProtoData {
             return new String((byte[]) val, StandardCharsets.UTF_8);
         }
         return defaultValue;
+    }
+
+    /** 取字段原始字节：String（含 hex-> 前缀）/ byte[] 都能还原；子消息返回 null。 */
+    public byte[] getBytes(int fieldNumber) {
+        Object val = get(fieldNumber);
+        if (val instanceof byte[]) {
+            return (byte[]) val;
+        }
+        if (val instanceof String s) {
+            if (s.startsWith(HEX_PREFIX)) {
+                return hexToBytes(s.substring(HEX_PREFIX.length()));
+            }
+            return s.getBytes(StandardCharsets.UTF_8);
+        }
+        return null;
+    }
+
+    /** 取字段 hex（小写、无前缀）。下载 token / sha / cookie 这类二进制字段用这个。 */
+    public String getHex(int fieldNumber) {
+        return getHex(fieldNumber, "");
+    }
+
+    public String getHex(int fieldNumber, String defaultValue) {
+        byte[] bytes = getBytes(fieldNumber);
+        return bytes == null ? defaultValue : bytesToHex(bytes).toLowerCase(Locale.ROOT);
     }
 
     public ProtoData getMessage(int fieldNumber) {

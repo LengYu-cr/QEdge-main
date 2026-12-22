@@ -38,7 +38,8 @@ public class MenuFeature implements ColdRainFeature {
             "自助上管",
             "头衔功能",
             "赞我点赞",
-            "艾特处理"
+            "艾特处理",
+            "代管功能"
         };
 
         String[][] featureKeyGroups = {
@@ -58,7 +59,8 @@ public class MenuFeature implements ColdRainFeature {
             {"feature_autoadmin"},
             {"feature_title"},
             {"feature_like"},
-            {"feature_at"}
+            {"feature_at"},
+            {"feature_admin_manage"}
         };
 
         int length = 0;

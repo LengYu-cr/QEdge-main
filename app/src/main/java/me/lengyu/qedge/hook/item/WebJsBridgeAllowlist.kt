@@ -2,7 +2,7 @@ package me.lengyu.qedge.hook.item
 
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -33,7 +33,7 @@ object WebJsBridgeAllowlist : BaseSwitchHookItem() {
         // 启动期都会提前加载并改写这个宿主类；关掉功能却仍然介入，既无法做对照排查，
         // 也把宿主启动期的类加载时序改动了。
         if (!ModuleConfig.getBoolean(KEY_ENABLE, false)) {
-            LogUtils.d(TAG, "开关未开启，跳过 Hook")
+            // LogUtils.d(TAG, "开关未开启，跳过 Hook")
             return
         }
         try {
@@ -69,20 +69,20 @@ object WebJsBridgeAllowlist : BaseSwitchHookItem() {
             }
             targets.forEach { method ->
                 method.isAccessible = true
-                HookUtils.hookReplace(method) { param ->
+                method.hookReplace { param ->
                     try {
                         val domain = param.args?.getOrNull(0) as? String
                         if (isAllowlisted(domain)) {
-                            LogUtils.d(TAG, "放行 " + method.name + " args=" + safeArgs(param.args))
+                            // LogUtils.d(TAG, "放行 " + method.name + " args=" + safeArgs(param.args))
                             true
                         } else {
-                            HookUtils.invokeOriginalMethod(param)
+                            param.invokeOriginal()
                         }
                     } catch (e: Throwable) {
                         // 回调抛出的异常会沿宿主调用栈冒泡，直接打断网页加载/鉴权流程，
                         // 这里兜底回落原逻辑，绝不让异常逃逸到 QQ。
                         LogUtils.e(TAG, "hook " + method.name + " failed: $e")
-                        runCatching { HookUtils.invokeOriginalMethod(param) }.getOrDefault(false)
+                        runCatching { param.invokeOriginal() }.getOrDefault(false)
                     }
                 }
             }

@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import me.lengyu.qedge.ui.core.adaptive.dialogWidth
 import me.lengyu.qedge.ui.core.compatibility.XposedComposeDialog
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 
@@ -102,7 +103,7 @@ private fun TextDialogContent(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(0.88f)
+                        .dialogWidth(0.88f)
                         .glassDialogSurface(RoundedCornerShape(24.dp))
                         .padding(vertical = 24.dp)
                         .clickable(

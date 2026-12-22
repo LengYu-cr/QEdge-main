@@ -2,7 +2,8 @@ package me.lengyu.qedge.hook.item
 
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
+import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -26,9 +27,9 @@ import java.lang.reflect.Modifier
  * - xxx.apk (1).1     -> xxx(1).apk
  * - xxx.apk (1).1.rename -> xxx(1).apk.rename（保留 QQ 的改名保护）
  * 具体入口：
- * - 聊天页：`com.tencent.qqnt.aio.element.file.util` 包下的文件工具类，按扩展名判类型，
- *   归一化它的「文件名 -> 扩展名」入参后类型变为 5（APK）。该类被混淆（QQ 9.3.70 为 a），
- *   不硬编码类名，由 DexKit 按包名 + 类内字符串特征定位。
+ * - 聊天页：`com.tencent.qqnt.aio` 下的文件工具类（QQ 9.3.90 为 element.file.util.a，
+ *   TIM 4.1.0 为 f.a.a.a），按扩展名判类型。归一化它的「文件名 -> 扩展名」入参后
+ *   类型变为 5（APK）。类名被混淆，不硬编码类名，由 DexKit 按包名前缀 + 类内字符串特征定位。
  * - 文件管理器：扩展名出口 IFileUtil.getExtension() -> Q()，归一化后 nFileType 变为 5（APK）。
  */
 @HookItemAnnotation(
@@ -45,7 +46,7 @@ object Apk1AsApk : BaseSwitchHookItem(), DexKitTask {
     private const val KEY_ENABLE = "apk1_as_apk"
     private const val KEY_AIO_FILE_UTIL = "aio_file_util"
 
-    private const val AIO_FILE_UTIL_PACKAGE = "com.tencent.qqnt.aio.element.file.util"
+    private const val AIO_FILE_UTIL_PACKAGE = "com.tencent.qqnt.aio"
 
     /**
      * 类内字符串特征：QQ 的名称保护逻辑用这几个字面量拼 `.apk` / `.rename`，
@@ -65,6 +66,9 @@ object Apk1AsApk : BaseSwitchHookItem(), DexKitTask {
     private val APK_PROTECTED_SUFFIX = Regex("(?i)^(.*)\\.apk((?:\\s*\\(\\d+\\))*)(\\.\\d+)(\\.rename)?$")
 
     private fun isEnabled() = ModuleConfig.getBoolean(KEY_ENABLE, false)
+
+    /** QQ / TIM 都有 `com.tencent.qqnt.aio` 下的文件工具类，只是具体包路径和类名不同 */
+    override fun isApplicable(): Boolean = HostInfo.isQQ || HostInfo.isTIM
 
     override fun getQueryMap(): Map<String, BaseFinder> = mapOf(
         KEY_AIO_FILE_UTIL to FindClass().apply {
@@ -107,7 +111,7 @@ object Apk1AsApk : BaseSwitchHookItem(), DexKitTask {
             LogUtils.e(TAG, "aio file util extension method not found in ${clazz.name}")
             return
         }
-        HookUtils.hookBefore(method) { param ->
+        method.hookBefore { param ->
             if (!isEnabled()) return@hookBefore
             val name = param.args[0] as? String ?: return@hookBefore
             param.args[0] = normalize(name)
@@ -134,7 +138,7 @@ object Apk1AsApk : BaseSwitchHookItem(), DexKitTask {
             LogUtils.e(TAG, "$className#getExtension not found")
             return
         }
-        HookUtils.hookAfter(method) { param ->
+        method.hookAfter { param ->
             if (!isEnabled()) return@hookAfter
             val name = param.args[0] as? String ?: return@hookAfter
             val match = APK_PROTECTED_SUFFIX.matchEntire(name) ?: return@hookAfter

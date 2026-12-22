@@ -21,11 +21,6 @@ internal annotation class RowText(
  */
 internal object HomeRowText {
 
-    // ==================== 电脑代挂 ====================
-
-    @field:RowText(title = "电脑代挂", subtitle = "远端挂机 在线", card = "hangup", cardHeader = true)
-    val CARD_HANGUP = "电脑代挂"
-
     // ==================== QQ空间 ====================
 
     @field:RowText(title = "QQ空间", subtitle = "自动点赞、自动评论", card = "card_qzone", cardHeader = true)
@@ -54,6 +49,12 @@ internal object HomeRowText {
     @field:RowText(title = "表情/泡泡/视频/语音下载", subtitle = "保存至 Download/QQ/QEdge/，点击复制", card = "card_chat")
     val EMOTION_DOWNLOAD = "表情/泡泡/视频/语音下载"
 
+    @field:RowText(title = "聊天记录媒体另存", subtitle = "接管聊天记录「保存媒体」，图片/视频/语音按时间命名、文件保留原名，保存到 Download/QQ（TIM 为 Download/TIM）", card = "card_chat")
+    val CHAT_HISTORY_MEDIA_SAVE = "聊天记录媒体另存"
+
+    @field:RowText(title = "匿名接收文件", subtitle = "点击下载按钮直接下载到 Tencent/QQfile_recv（TIM 为 TIMfile_recv），不弹确认；APK 自动还原为 .apk，重名自动加序号", card = "card_chat")
+    val ANONYMOUS_FILE_RECEIVE = "匿名接收文件"
+
     @field:RowText(title = "原生表情包下载", subtitle = "解除限制，开启QQ自带的表情包下载通道。但是会让图片带上[超级QQ秀表情]标签", card = "card_chat")
     val NATIVE_EMOTION_DOWNLOAD = "原生表情包下载"
 
@@ -69,7 +70,7 @@ internal object HomeRowText {
     @field:RowText(title = "解除多选撤回上限", subtitle = "多选消息后点击撤回，一次性撤回全部选中消息", card = "card_chat")
     val MULTI_SELECT_RECALL = "解除多选撤回上限"
 
-    @field:RowText(title = "复制卡片消息", subtitle = "在卡片上方显示长按复制按钮，长按复制JSON", card = "card_chat")
+    @field:RowText(title = "复制卡片消息", subtitle = "在卡片上方显示自定义文案，长按复制 JSON；点击可设置文案和文字颜色", card = "card_chat")
     val COPY_ARK_MESSAGE = "复制卡片消息"
 
     @field:RowText(title = "长按发送发卡片", subtitle = "长按发送按钮将输入框内JSON作为卡片消息发送", card = "card_chat")
@@ -77,6 +78,15 @@ internal object HomeRowText {
 
     @field:RowText(title = "消息复读", subtitle = "点击可复读，长按可复制链接、查看原始消息、解析视频分享链接", card = "card_chat")
     val REPEAT_MSG = "消息复读"
+
+    @field:RowText(title = "复读方式", subtitle = "点击选择：直接复读，或保留原消息气泡、字体等特效的复读", card = "card_chat")
+    val REPEAT_MODE = "复读方式"
+
+    @field:RowText(title = "灰字消息删除", subtitle = "长按灰字提示（如加入群聊、撤回提示）弹出操作，可删除该条消息", card = "card_chat")
+    val GRAY_TIP_DELETE = "灰字消息删除"
+
+    @field:RowText(title = "好友多选删除", subtitle = "长按联系人页右上角「添加」按钮进入好友管理；点击本行也可直接打开", card = "card_chat")
+    val FRIEND_MANAGE = "好友多选删除"
 
     @field:RowText(title = "AI表情标签", subtitle = "发送纯表情包时自动带上AI表情标签", card = "card_chat")
     val EMOTION_AI_TAG = "AI表情标签"
@@ -96,6 +106,9 @@ internal object HomeRowText {
     @field:RowText(title = "TIM卡片阻断绕过", subtitle = "解除低版本TIM对Ark卡片跳转的限制", card = "card_chat")
     val TIM_ARK_CARD_BYPASS = "TIM卡片阻断绕过"
 
+    @field:RowText(title = "屏蔽TIM我的页游戏/农场", subtitle = "隐藏TIM「我的」页底部的游戏中心和经典农场入口", card = "card_purify")
+    val TIM_MINE_HIDE_GAME_FARM = "屏蔽TIM我的页游戏/农场"
+
     @field:RowText(title = "解除输入框字数上限", subtitle = "解除聊天输入框字数限制，可输入超长文本（重启QQ生效）", card = "card_chat")
     val FORCE_INPUT_NO_LIMIT = "解除输入框字数上限"
 
@@ -110,11 +123,23 @@ internal object HomeRowText {
     @field:RowText(title = "屏蔽QQ秀/AI头像", subtitle = "屏蔽QQ秀与AI头像相关显示", card = "card_purify")
     val DISABLE_AI_AVATAR = "屏蔽QQ秀/AI头像"
 
+    @field:RowText(title = "屏蔽QQ宠物小Q", subtitle = "关闭聊天页的小Q宠物图标、悬浮气泡和设置开关，并阻止其读取聊天内容生成互动", card = "card_purify")
+    val DISABLE_QMATE = "屏蔽QQ宠物小Q"
+
+    @field:RowText(title = "屏蔽小Q", subtitle = "关闭小Q入口：长按消息的「问小Q」、加号面板入口与消息列表/转发里的小Q", card = "card_purify")
+    val DISABLE_QBAO = "屏蔽小Q"
+
     @field:RowText(title = "屏蔽虚拟形象", subtitle = "移除表情面板中的「虚拟形象」页签", card = "card_purify")
     val HIDE_VIRTUAL_AVATAR = "屏蔽虚拟形象"
 
     @field:RowText(title = "移除超级表情", subtitle = "移除表情面板中的「超级表情」页签", card = "card_purify")
     val HIDE_SUPER_EMOTION = "移除超级表情"
+
+    @field:RowText(title = "屏蔽AI/超级表情尾标", subtitle = "聊天页不再显示 AI 表情、超级表情的尾标，点击也不会打开表情面板", card = "card_purify")
+    val HIDE_EMOTICON_TAIL = "屏蔽AI/超级表情尾标"
+
+    @field:RowText(title = "屏蔽群会员铭牌/徽章", subtitle = "群聊消息昵称旁不再显示会员铭牌和群聊徽章，点击选择要屏蔽的项", card = "card_purify")
+    val HIDE_GROUP_VIP_BADGE = "屏蔽群会员铭牌/徽章"
 
     @field:RowText(title = "隐藏合养秋秋人入口", subtitle = "隐藏好友单聊标题栏右侧的「合养秋秋人」图标", card = "card_purify")
     val HIDE_QMATE_TITLE_ICON = "隐藏合养秋秋人入口"
@@ -128,11 +153,35 @@ internal object HomeRowText {
     @field:RowText(title = "APK.1 识别为安装包", subtitle = "QQ 收到 APK 会自动改名为 xxx.apk.1（本地重名落盘为 xxx.apk (1).1），开启后仍按安装包显示并可直接安装", card = "card_purify")
     val APK1_AS_APK = "APK.1 识别为安装包"
 
-    @field:RowText(title = "去页面内横幅广告", subtitle = "清理QQ主界面顶部横幅广告等广告数据源", card = "card_purify")
-    val REMOVE_ADS = "去页面内横幅广告"
+    @field:RowText(title = "移除QQ首页和聊天页广告", subtitle = "移除QQ首页顶部横幅、聊天页元宝入口等广告", card = "card_purify")
+    val REMOVE_ADS = "移除QQ首页和聊天页广告"
+
+    @field:RowText(title = "精简我的页", subtitle = "移除QQ「我的」页中不需要的入口，点击右侧「选择」勾选", card = "card_purify")
+    val SIMPLIFY_DRAWER = "精简我的页"
+
+    @field:RowText(title = "空间信息流去广告", subtitle = "屏蔽QQ空间信息流中的卡片、Delta、模板、轮播、直播与推荐广告", card = "card_purify")
+    val QZONE_FEED_AD_BLOCK = "空间信息流去广告"
+
+    @field:RowText(title = "屏蔽频道信息流广告", subtitle = "频道信息流中的广告卡片直接隐藏，不再展示", card = "card_purify")
+    val GUILD_FEED_AD_BLOCK = "屏蔽频道信息流广告"
+
+    @field:RowText(title = "收藏显示QQ号", subtitle = "收藏列表和详情页在昵称旁显示作者QQ号，方便找人", card = "card_system")
+    val FAV_SHOW_QQ = "收藏显示QQ号"
+
+    @field:RowText(title = "解除QQ收藏预览/分享拦截", subtitle = "清除收藏的安全打击标记，受限收藏不再提示「该收藏暂不支持预览」，可正常预览、分享和发送", card = "card_system")
+    val FAV_UNLOCK_PREVIEW = "解除QQ收藏预览/分享拦截"
+
+    @field:RowText(title = "收藏语音长按导出", subtitle = "收藏列表或语音详情页长按语音条，自动把语音保存到 QEdge/Ptts 目录并提示路径", card = "card_system")
+    val FAV_AUDIO_EXPORT = "收藏语音长按导出"
+
+    @field:RowText(title = "收藏语音多选发送", subtitle = "收藏里勾选语音后发送，由本模块取音频文件直接发出，不再提示「该类型暂不支持发送」", card = "card_system")
+    val FAV_AUDIO_SEND = "收藏语音多选发送"
 
     @field:RowText(title = "屏蔽链接信息卡片", subtitle = "收到链接时，自动屏蔽", card = "card_purify")
     val REMOVE_LINK_INFO = "屏蔽链接信息卡片"
+
+    @field:RowText(title = "入群破冰欢迎净化", subtitle = "自己入群不再弹新人欢迎卡片；他人入群的欢迎入口可隐藏或禁止自动展开，点击设置", card = "card_purify")
+    val BLOCK_ICE_BREAK_WELCOME = "入群破冰欢迎净化"
 
     @field:RowText(title = "禁用聊天页左滑", subtitle = "聊天页左滑不再进入群应用或聊天关系页面", card = "card_purify")
     val DISABLE_AIO_LEFT_SWIPE = "禁用聊天页左滑"
@@ -142,6 +191,14 @@ internal object HomeRowText {
 
     @field:RowText(title = "液态玻璃底栏", subtitle = "用液态玻璃底栏替换QQ原生底部导航栏，图标取自QQ原生底栏（重启QQ生效）", card = "card_purify")
     val GLASS_BOTTOM_TAB_BAR = "液态玻璃底栏"
+
+    // ==================== 装逼功能 ====================
+
+    @field:RowText(title = "装逼功能", subtitle = "只改显示、不改真实数据，纯娱乐，别当真", card = "card_showoff", cardHeader = true)
+    val CARD_SHOWOFF = "装逼功能"
+
+    @field:RowText(title = "改钱包余额", subtitle = "长按钱包里的余额或Q币，随手写个数字，看着开心；只改显示，真钱一分不动", card = "card_showoff")
+    val FAKE_WALLET_BALANCE = "改钱包余额"
 
     // ==================== 资料卡 ====================
 
@@ -153,6 +210,21 @@ internal object HomeRowText {
 
     @field:RowText(title = "名片自动回赞", subtitle = "收到名片点赞自动回赞", card = "card_profile")
     val PROFILE_AUTO_LIKE_BACK = "名片自动回赞"
+
+    @field:RowText(title = "长按点赞图标一键满赞", subtitle = "长按访客/资料卡点赞图标，自动点满今日赞；脚本点赞时不会触发", card = "card_profile")
+    val ONE_KEY_VOTE = "长按点赞图标一键满赞"
+
+    @field:RowText(title = "TIM资料卡点赞", subtitle = "TIM资料卡昵称后显示点赞图标：点击赞一次，长按赞满", card = "card_profile")
+    val TIM_PROFILE_VOTE = "TIM资料卡点赞"
+
+    @field:RowText(title = "TIM资料卡美化", subtitle = "把TIM好友资料卡换成自定义简洁卡片页，补齐基础资料、账号互动和操作按钮", card = "card_profile")
+    val TIM_PROFILE_REDESIGN = "TIM资料卡美化"
+
+    @field:RowText(title = "动态头像", subtitle = "点开弹窗切图预览：APNG 按原速播放，GIF/视频自动转 APNG，圆形叠加在原头像上方", card = "card_profile")
+    val ENABLE_DYNAMIC_AVATAR = "动态头像"
+
+    @field:RowText(title = "上传Zplan头像", subtitle = "zplan，弹窗里切换普通（原图直传）/ 盾牌（上方形下圆弧，取中心约77%放大）/ 圆形，盾牌边长和圆形直径 = 普通头像 ÷ 0.85。先预览再上传，开着头像挂件时失效", card = "card_profile")
+    val UPLOAD_ZPLAN_AVATAR = "Zplan头像（普通/盾牌/圆形）"
 
     // ==================== 等级加速 ====================
 
@@ -174,6 +246,13 @@ internal object HomeRowText {
     @field:RowText(title = "大会员签到", subtitle = "自动执行（无需开通大会员） +0.5天", card = "card_level")
     val BIG_VIP_CHECKIN = "大会员签到"
 
+    @field:RowText(title = "QQ 福利签到", subtitle = "自动签到领福利，签到可领QQ SVIP和 等级加速", card = "card_level")
+    val WELFARE_CHECKIN = "QQ 福利签到"
+
+    @field:RowText(title = "每日登录经典农场", subtitle = "后台静默拉起农场完成每日登录，不显示界面、会影响使用（强制卡帧一秒左右）", card = "card_level")
+    val FARM_LOGIN = "每日登录经典农场"
+
+
     @field:RowText(title = "自动加好友", subtitle = "自动添加3个好友 +1.5天", card = "card_level")
     val AUTO_ADD_FRIEND = "自动加好友"
 
@@ -185,11 +264,8 @@ internal object HomeRowText {
     @field:RowText(title = "应用保活", subtitle = "应用保活，保持进程可见，可能会高耗电", card = "card_keepalive", cardHeader = true)
     val CARD_KEEPALIVE = "应用保活"
 
-    @field:RowText(title = "透明悬浮窗", subtitle = "1x1透明悬浮窗，保持进程可见", card = "card_keepalive")
-    val KEEP_ALIVE_PIXEL = "透明悬浮窗"
-
-    @field:RowText(title = "前台通知", subtitle = "高优先级常驻通知，最高保活优先级", card = "card_keepalive")
-    val KEEP_ALIVE_FOREGROUND = "前台通知"
+    @field:RowText(title = "悬浮球保活", subtitle = "复用 MCP 悬浮球，保持进程可见；MCP 开启时自动打开", card = "card_keepalive")
+    val KEEP_ALIVE_BALL = "悬浮球保活"
 
     @field:RowText(title = "后台通知", subtitle = "低优先级通知，轻量保活", card = "card_keepalive")
     val KEEP_ALIVE_BACKGROUND = "后台通知"
@@ -242,7 +318,7 @@ internal object HomeRowText {
     @field:RowText(title = "强制模块Toast", subtitle = "接管QQ原生Toast，改用模块样式弹出提示", card = "card_system")
     val FORCE_MODULE_TOAST = "强制模块Toast"
 
-    @field:RowText(title = "自定义背景图", subtitle = "开启后跳转相册选图作为背景，未选图时使用默认明暗主题", card = "card_system")
+    @field:RowText(title = "自定义背景图", subtitle = "开启后用系统文件管理器选图作为背景，未选图时使用默认明暗主题", card = "card_module_config")
     val BG_IMAGE = "自定义背景图"
 
     // ==================== 模块配置 ====================
@@ -255,6 +331,9 @@ internal object HomeRowText {
 
     @field:RowText(title = "数据备份", subtitle = "把模块数据打包到 Documents/QQ/（跳过 cache/log/temp/media）", card = "card_module_config")
     val DATA_BACKUP = "数据备份"
+
+    @field:RowText(title = "恢复备份", subtitle = "选择备份 zip，校验为 QEdge 数据后覆盖写回模块数据目录（不删除已有文件）", card = "card_module_config")
+    val DATA_RESTORE = "恢复备份"
 
     @field:RowText(title = "聊天页脚本菜单入口", subtitle = "长按聊天页对应按钮打开脚本菜单（重启QQ生效），点击更改", card = "card_module_config")
     val CHAT_SCRIPT_ENTRY = "聊天页脚本菜单入口"

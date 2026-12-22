@@ -16,9 +16,11 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,6 +49,7 @@ import me.lengyu.qedge.utils.qq.TroopTool;
  *
  * 独立于冷雨Java 总开关运行，只检查自己的 ai_enabled。
  * 双重开关：ai_enabled（面板总开关）+ 单群 /on（ai_on_群号 / ai_on_all）。
+ * 私聊同理：/on 开启该好友（ai_priv_on_QQ号），/on all 开启所有好友（ai_private_all）。
  */
 public class ColdRainAi {
 
@@ -64,6 +67,62 @@ public class ColdRainAi {
     /** 自触前缀：默认 #，用户可改，最多 10 个字符 */
     public static final String CFG_SELF_PREFIX = "ai_self_prefix";
     public static final String DEFAULT_SELF_PREFIX = "#";
+    /** 全局是否开启思考（关闭时请求带 reasoning_effort=none） */
+    public static final String CFG_THINKING = "ai_thinking";
+    /** 自动断句：开（默认）按换行拆成多条发；关则等模型输出完整后整段作为一条发 */
+    public static final String CFG_AUTO_SPLIT = "ai_auto_split";
+    /** 全局思考强度：low / high / max */
+    public static final String CFG_THINKING_EFFORT = "ai_thinking_effort";
+    public static final String DEFAULT_THINKING_EFFORT = "high";
+    /** 单群思考强度覆盖（只覆盖强度，开关仍跟随全局） */
+    private static final String KEY_THINK_EFFORT_PREFIX = "ai_effort_";
+
+    /** 把各种写法归一成接口认识的 low / high / max / none */
+    public static String normalizeEffort(String value) {
+        if (value == null) return DEFAULT_THINKING_EFFORT;
+        String v = value.trim().toLowerCase(Locale.ROOT);
+        switch (v) {
+            case "none":
+            case "off":
+            case "关闭":
+                return "none";
+            case "low":
+            case "minimal":
+            case "低":
+                return "low";
+            case "max":
+            case "xhigh":
+            case "最高":
+                return "max";
+            case "high":
+            case "medium":
+            case "中":
+            case "高":
+                return "high";
+            default:
+                return DEFAULT_THINKING_EFFORT;
+        }
+    }
+
+    /** 全局思考强度（不含开关判断） */
+    public static String globalThinkingEffort() {
+        return normalizeEffort(ColdRainCore.getInstance()
+                .getConfigString(CFG_THINKING_EFFORT, DEFAULT_THINKING_EFFORT));
+    }
+
+    /** 单群覆盖的思考强度，空表示跟随全局 */
+    public static String groupThinkingEffort(String group) {
+        String v = ColdRainCore.getInstance()
+                .getConfigString(KEY_THINK_EFFORT_PREFIX + group, "");
+        return v == null ? "" : v.trim();
+    }
+
+    /** 实际发给接口的 reasoning_effort：全局关闭思考时一律 none，否则本群覆盖优先 */
+    public static String effortFor(String targetId) {
+        if (!ColdRainCore.getInstance().getConfigBoolean(CFG_THINKING, true)) return "none";
+        String local = groupThinkingEffort(targetId);
+        return normalizeEffort(local.isEmpty() ? globalThinkingEffort() : local);
+    }
 
     /** 读取自触前缀：去空白、空值回退 #、最长 10 个字符 */
     public static String getSelfPrefix() {
@@ -73,12 +132,22 @@ public class ColdRainAi {
         if (p.isEmpty()) return DEFAULT_SELF_PREFIX;
         return p.length() > 10 ? p.substring(0, 10) : p;
     }
+
+    /** 自动断句：开（默认）按换行拆成多条消息；关则整段回复作为一条消息发出 */
+    public static boolean autoSplitEnabled() {
+        return ColdRainCore.getInstance().getConfigBoolean(CFG_AUTO_SPLIT, true);
+    }
+
     /** 面板选中的音色 id 与名字，空表示用默认甜妹音色 */
     public static final String CFG_VOICE = "ai_voice";
     public static final String CFG_VOICE_NAME = "ai_voice_name";
 
     private static final String KEY_ON_PREFIX = "ai_on_";
+    /** 私聊单个好友开关（与群的 ai_on_ 分开存，避免 /on all 清单群开关时误清） */
+    private static final String KEY_PRIVATE_ON_PREFIX = "ai_priv_on_";
     private static final String KEY_RATE_PREFIX = "ai_rate_";
+    /** 私聊单个好友的回复概率（默认 100，开启后每条都回） */
+    private static final String KEY_PRIVATE_RATE_PREFIX = "ai_priv_rate_";
     private static final String KEY_AT_PREFIX = "ai_at_";
     private static final String KEY_AT_RATE_PREFIX = "ai_at_rate_";
 
@@ -157,12 +226,32 @@ public class ColdRainAi {
 
     /** 固定能力说明：与用户自定义人设拼接后作为 system prompt */
     private static String abilityRules() {
+        return abilityRules(true);
+    }
+
+    /**
+     * 固定能力说明：与用户自定义人设拼接后作为 system prompt。
+     *
+     * @param autoSplit 自动断句开关。开启时按换行拆成多条发，提示词也要求它用换行断句；
+     *                  关闭时整段一次发出，所以要反过来要求它别用换行拆句。
+     */
+    private static String abilityRules(boolean autoSplit) {
+        String formatRule2 = autoSplit
+                ? "2. 不要用句号（。）结尾，AI 味太重；话长就用逗号、问号，或者直接换行（系统会自动拆成多条消息发出）。\n"
+                + "3. 需要贴代码、命令或表格时，用 ``` 把整块包起来，系统会把代码块整段发出，不会拆开。\n"
+                : "2. 不要用句号（。）结尾，AI 味太重；整段话一次说完，不要用换行把句子拆开（系统会把整段作为一条消息发出）。\n";
+        String speakRule1 = autoSplit
+                ? "1. 想说话就直接输出文字，系统会按换行拆成多条发出去。\n"
+                : "1. 想说话就直接输出文字，整段内容会作为一条消息发出去，不要用换行分段。\n";
+        String voiceRule = autoSplit
+                ? "2. 用语音还是文字由系统按你的语气随机决定，你正常打字就行；特别想用语音时把那一行写成 [语音] 内容（不超过 30 字），系统会同时补一条文字。\n"
+                : "2. 用语音还是文字由系统按你的语气随机决定，你正常打字就行；特别想用语音时把整条回复写成 [语音] 内容（不超过 30 字），系统会同时补一条文字。\n";
         return "\n【格式要求】\n"
           + "1. 不要重复上一句话，也不要一句话发两遍。\n"
-          + "2. 不要用句号（。）结尾，AI 味太重；话长就用逗号、问号，或者直接换行（系统会自动拆成多条消息发出）。\n"
+          + formatRule2
           + "\n【能力方式（重要）】\n"
-          + "1. 想说话就直接输出文字，系统会按换行拆成多条发出去。\n"
-          + "2. 用语音还是文字由系统按你的语气随机决定，你正常打字就行；特别想用语音时把那一行写成 [语音] 内容（不超过 30 字），系统会同时补一条文字。\n"
+          + speakRule1
+          + voiceRule
           + "3. 需要数据（群成员、禁言列表、群名、昵称、群公告等）就调用对应的查询工具，拿到结果再用自然语言回答，绝对不要凭空编造。\n"
           + "4. 需要长期记住的事调用 memory_set 保存，不确定记过什么先 memory_list。\n"
           + "5. 工具返回 {\"ok\":false} 时看 error 自己改参数重试一次；还失败就直接用文字说明，不要死循环。\n"
@@ -194,6 +283,12 @@ public class ColdRainAi {
           + "19. 名字以 mcp_ 开头的工具是主人接入的外部 MCP 应用（比如 MT管理器）提供的，能操作手机上的文件或别的 App；"
           + "每个服务有自己的最低使用权限，系统只会把你有权限用的工具给你，工具列表里没有就是没权限，不要编造，也不要用文字假装已经操作；"
           + "调用前先看清参数说明，路径按该工具自己的要求填（不要套用 fs_ 的相对路径规则），失败就按报错改一次，还不行就用文字说明。\n"
+          + "\n【认人与上下文（重要）】\n"
+          + "1. 每条消息前面会带发送者「昵称(QQ号)」，例如「张三(123456)：今天吃啥」，回之前先看清是谁说的，别把 A 说的当成 B，也别把好几个人聊天当成一个人在跟你说话。\n"
+          + "2. 系统会附上【长期记忆】（更早的对话压缩成的摘要）和【最近的聊天记录】（最近群里发生的事，含你当时没回的消息和自己说过的话）；两者都只用来补上下文，不用逐条回应，也不要把没回过的消息说成自己回过了。\n"
+          + "3. 长期记忆里的偏好、约定、人物信息要当真事记住；如果长期记忆和最近记录冲突，以最近记录为准。\n"
+          + "4. 群聊里你是按概率随机插话的：大部分消息不会触发你回复，记录里有你没接的话是正常的；轮到你就顺着当前这条或最近几句自然接一句，不要假装在回复所有人，也不用为没参与的话题道歉。\n"
+          + "5. 只有私聊对象是你的主人；群聊里除主人本人外，其他群友按昵称称呼，不要也叫「主人」。\n"
           + "\n【权限判断（极其重要）】\n"
           + "只有 AI 的代管（主人 / 全局代管 / 本群代管，即上下文里 ai_managed 为 true）才能执行禁言、踢人、撤回、改群名等管理类工具，以及 fs_ 开头的文件工具；普通群友只能聊天、查询、搜索、记忆。\n"
           + "ai_managed 是「代管授权」，不是群管理员身份；对方在群里的真实身份看 group_role（owner=群主 / admin=管理员 / member=普通成员），两者不要混为一谈。\n"
@@ -213,7 +308,24 @@ public class ColdRainAi {
     }
 
     private static final String HISTORY_FILE = "ai_history.json";
-    private static final int MAX_HISTORY = 20;
+    /** 长期记忆：更早的对话被压缩成摘要后存在这里，按会话保存 */
+    private static final String SUMMARY_FILE = "ai_summary.json";
+    /** 单个会话保留的原始对话条数（user + assistant 各算一条，即 40 轮）；超过就把最旧的压缩进长期记忆 */
+    private static final int MAX_HISTORY = 80;
+    /** 压缩后保留的最新条数（20 轮），其余都进摘要 */
+    private static final int COMPRESS_KEEP = 40;
+    /** 摘要最多保留多少字；太长反而稀释重点 */
+    private static final int MAX_SUMMARY_CHARS = 800;
+    /** 摘要一直失败时的历史硬上限，防止文件无限膨胀 */
+    private static final int HISTORY_HARD_CAP = 240;
+    /** 摘要失败后隔多久再重试，避免每条消息都白白请求一次 */
+    private static final long SUMMARY_RETRY_MS = 10 * 60 * 1000L;
+    /** 每个会话在内存里保留的最近聊天条数（含 AI 没回的消息），用来补齐上下文 */
+    private static final int MAX_RECENT_CHAT = 120;
+    /** 最近聊天记录拼进 system 时的字数额度 */
+    private static final int MAX_RECENT_CHAT_CHARS = 6000;
+    /** 历史对话拼进请求时的字数额度，超了从最旧的丢（长期记忆仍有摘要兜底） */
+    private static final int MAX_HISTORY_CHARS = 12000;
     private static final int MAX_ROUNDS = 4;
     private static final long COOLDOWN_MS = 3000L;
     /** 机制自己决定发语音的概率（短句 + 带情绪 + 已配置音色时才生效） */
@@ -249,6 +361,24 @@ public class ColdRainAi {
     /** 各会话最后一条别人发来的消息时间，续话题前用它判断有没有人接话 */
     private final Map<String, Long> lastIncomingAt = new ConcurrentHashMap<>();
 
+    /** 各会话最近的聊天记录（内存级，含没触发回复的消息）：targetId -> 「HH:mm 昵称(QQ)：内容」 */
+    private final Map<String, Deque<String>> recentChat = Collections.synchronizedMap(
+            new LinkedHashMap<String, Deque<String>>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Deque<String>> eldest) {
+                    return size() > 64;
+                }
+            });
+
+    /** 各会话的长期记忆摘要（压缩自更早的对话，持久化到 ai_summary.json） */
+    private final Map<String, String> summaries = new ConcurrentHashMap<>();
+    /** 生成摘要是串行后台任务，不占聊天线程 */
+    private final ExecutorService summaryPool = Executors.newSingleThreadExecutor();
+    /** 正在压缩的会话，避免同一个会话并发压缩 */
+    private final Set<String> compressing = ConcurrentHashMap.newKeySet();
+    /** 摘要失败时间，用来做重试冷却 */
+    private final Map<String, Long> summaryFailedAt = new ConcurrentHashMap<>();
+
     /** 最近收到的消息，按 msgId 缓存；引用消息的 records 里缺图时用它兜底取原消息 */
     private final Map<Long, MsgData> recentMsgs = Collections.synchronizedMap(
             new LinkedHashMap<Long, MsgData>(128, 0.75f, true) {
@@ -260,6 +390,7 @@ public class ColdRainAi {
 
     private final Object historyLock = new Object();
     private boolean historyLoaded = false;
+    private boolean summariesLoaded = false;
     private boolean initialized = false;
 
     private PluginMethod api;
@@ -309,6 +440,7 @@ public class ColdRainAi {
             functionCalling.setImageSubmitter(this::submitImage);
 
             loadHistory();
+            loadSummaries();
             functionCalling.restoreReminders();
 
             OnReceiveMsg.registerListener(msgRecord -> {
@@ -320,6 +452,10 @@ public class ColdRainAi {
                 }
             });
             // LogUtils.i(TAG, "大肥鱼AI 初始化完成，工具数=" + functionCalling.toolNames().size());
+            // 正向 MCP：按配置决定是否随模块启动
+            McpServer.getInstance().sync();
+            // 后台预热到 API 的连接，避免首次请求卡在 connectTimeout
+            warmUpAsync();
         } catch (Throwable e) {
             LogUtils.e(TAG, "init error: " + e.getMessage());
         }
@@ -327,6 +463,27 @@ public class ColdRainAi {
 
     public boolean isEnabled() {
         return ColdRainCore.getInstance().getConfigBoolean(CFG_ENABLED, false);
+    }
+
+    // ---------------------------------------------------------------- 正向 MCP
+
+    /** 正向 MCP：暴露给外部应用的工具定义（OpenAI 格式，由 McpServer 转成 MCP schema） */
+    public List<JSONObject> externalTools() {
+        if (functionCalling == null) return new ArrayList<>();
+        return functionCalling.tools();
+    }
+
+    /** 正向 MCP：外部应用调用工具，按主人身份执行 */
+    public String callExternalTool(String name, JSONObject args) {
+        if (functionCalling == null) {
+            return "{\"ok\":false,\"error\":\"大肥鱼AI 还没初始化\"}";
+        }
+        FunctionCalling.setExternalMaster(true);
+        try {
+            return functionCalling.call(name, args);
+        } finally {
+            FunctionCalling.setExternalMaster(false);
+        }
     }
 
     // ---------------------------------------------------------------- 配置
@@ -337,6 +494,13 @@ public class ColdRainAi {
 
     private int rateOf(String group) {
         int rate = core().getConfigInt(KEY_RATE_PREFIX + group, 5);
+        if (rate < 0) return 0;
+        return rate > 100 ? 100 : rate;
+    }
+
+    /** 该好友私聊的回复概率：默认 100（开启后每条都回） */
+    private int privateRateOf(String friendUin) {
+        int rate = core().getConfigInt(KEY_PRIVATE_RATE_PREFIX + friendUin, 100);
         if (rate < 0) return 0;
         return rate > 100 ? 100 : rate;
     }
@@ -366,6 +530,17 @@ public class ColdRainAi {
         v = v.trim();
         if (!"1".equals(v) && !"0".equals(v)) {
             v = core().getConfigBoolean(CFG_ON_ALL, false) ? "1" : "0";
+        }
+        return "1".equals(v);
+    }
+
+    /** 该好友私聊是否开启：单个好友设置优先，其次「所有好友」（ai_private_all），默认关闭 */
+    private boolean isPrivateOn(String friendUin) {
+        String v = core().getConfigString(KEY_PRIVATE_ON_PREFIX + friendUin, "");
+        if (v == null) v = "";
+        v = v.trim();
+        if (!"1".equals(v) && !"0".equals(v)) {
+            v = core().getConfigBoolean(CFG_PRIVATE_ALL, false) ? "1" : "0";
         }
         return "1".equals(v);
     }
@@ -445,12 +620,126 @@ public class ColdRainAi {
         }
         JSONObject u = obj("role", "user", "content", userText == null ? "" : userText);
         JSONObject a = obj("role", "assistant", "content", assistantText == null ? "" : assistantText);
+        int size;
         synchronized (list) {
             list.add(u);
             list.add(a);
-            while (list.size() > MAX_HISTORY) list.remove(0);
+            // 兜底：摘要一直失败时也不能让历史和文件无限膨胀
+            while (list.size() > HISTORY_HARD_CAP) list.remove(0);
+            size = list.size();
         }
         saveHistory();
+        if (size > MAX_HISTORY) compressHistory(targetId);
+    }
+
+    // ---------------------------------------------------------------- 长期记忆
+
+    private void loadSummaries() {
+        synchronized (historyLock) {
+            if (summariesLoaded) return;
+            summariesLoaded = true;
+            try {
+                JSONObject all = core().getDataFile(SUMMARY_FILE);
+                java.util.Iterator<String> it = all.keys();
+                while (it.hasNext()) {
+                    String targetId = it.next();
+                    String text = all.optString(targetId, "");
+                    if (text != null && !text.trim().isEmpty()) summaries.put(targetId, text.trim());
+                }
+            } catch (Throwable e) {
+                LogUtils.e(TAG, "读长期记忆失败: " + e.getMessage());
+            }
+        }
+    }
+
+    private void saveSummaries() {
+        synchronized (historyLock) {
+            try {
+                JSONObject all = new JSONObject();
+                for (Map.Entry<String, String> entry : summaries.entrySet()) {
+                    put(all, entry.getKey(), entry.getValue());
+                }
+                core().saveDataFile(SUMMARY_FILE, all);
+            } catch (Throwable e) {
+                LogUtils.e(TAG, "写长期记忆失败: " + e.getMessage());
+            }
+        }
+    }
+
+    /** 历史超出窗口时异步压缩：最旧的一段交给模型总结成长期记忆，原文丢掉 */
+    private void compressHistory(String targetId) {
+        if (!compressing.add(targetId)) return;
+        summaryPool.execute(() -> {
+            try {
+                List<JSONObject> list = history.get(targetId);
+                if (list == null) return;
+                List<JSONObject> chunk = new ArrayList<>();
+                synchronized (list) {
+                    if (list.size() <= MAX_HISTORY) return;
+                    int n = list.size() - COMPRESS_KEEP;
+                    for (int i = 0; i < n; i++) chunk.add(list.get(i));
+                }
+                Long failedAt = summaryFailedAt.get(targetId);
+                if (failedAt != null && System.currentTimeMillis() - failedAt < SUMMARY_RETRY_MS) return;
+                String text = summarize(targetId, chunk);
+                if (text.isEmpty()) {
+                    summaryFailedAt.put(targetId, System.currentTimeMillis());
+                    return;
+                }
+                summaryFailedAt.remove(targetId);
+                // 只删真正被压缩的那批，压缩期间新追加的对话保持不动
+                synchronized (list) {
+                    for (JSONObject item : chunk) list.remove(item);
+                }
+                // 压缩期间被 /clear 清掉的话，别把旧摘要又写回去
+                if (history.get(targetId) != list) return;
+                summaries.put(targetId, text);
+                saveSummaries();
+                saveHistory();
+                LogUtils.i(TAG, "长期记忆已更新 " + targetId + "：压缩 " + chunk.size()
+                        + " 条，摘要 " + text.length() + " 字");
+            } catch (Throwable e) {
+                LogUtils.e(TAG, "压缩历史失败: " + e.getMessage());
+            } finally {
+                compressing.remove(targetId);
+            }
+        });
+    }
+
+    /** 把「已有摘要 + 新增对话」合并成一段更精简的长期记忆 */
+    private String summarize(String targetId, List<JSONObject> chunk) {
+        String old = summaries.get(targetId);
+        StringBuilder transcript = new StringBuilder();
+        for (JSONObject item : chunk) {
+            if (item == null) continue;
+            String role = item.optString("role", "");
+            String content = item.optString("content", "").trim();
+            if (content.isEmpty()) continue;
+            if (content.length() > 400) content = content.substring(0, 400) + "…";
+            String line = ("user".equals(role) ? "· " : "我：") + content + "\n";
+            transcript.append(line);
+        }
+        if (transcript.length() == 0) return "";
+        JSONArray msgs = new JSONArray();
+        msgs.put(obj("role", "system", "content",
+                "你是聊天记忆整理器，只负责压缩记忆，不参与对话。把【已有摘要】和【新增对话】合并成一段更精简的长期记忆：\n"
+                        + "1. 保留人物（昵称/QQ号）及其关键信息、偏好、约定、承诺、未完成的事；\n"
+                        + "2. 保留重要事实、结论和情绪线索，删掉寒暄、重复和无关内容；\n"
+                        + "3. 用第三人称短句，最多 400 字；\n"
+                        + "4. 只输出摘要正文，不要解释、不要分点符号、不要 Markdown。"));
+        msgs.put(obj("role", "user", "content",
+                "【已有摘要】\n" + (old == null || old.trim().isEmpty() ? "（暂无）" : old)
+                        + "\n\n【新增对话】\n" + transcript));
+        try {
+            String text = plainRequest(msgs);
+            if (text == null) return "";
+            text = text.trim();
+            if (text.length() > MAX_SUMMARY_CHARS) text = text.substring(0, MAX_SUMMARY_CHARS);
+            return text;
+        } catch (Throwable e) {
+            LogUtils.e(TAG, "生成摘要失败: " + e.getMessage());
+            return "";
+        }
     }
 
     /** 面板：清理所有历史对话，返回清掉的会话数 */
@@ -459,7 +748,67 @@ public class ColdRainAi {
         int count = history.size();
         history.clear();
         saveHistory();
+        clearRecentChat(null);
+        summaries.clear();
+        summaryFailedAt.clear();
+        saveSummaries();
         return count;
+    }
+
+    /** 发送者标签：昵称(QQ号)；自己发的是「你」 */
+    private String speakerOf(MsgData msg, String myUin) {
+        if (msg.sendType == 1 || (!myUin.isEmpty() && myUin.equals(msg.userUin))) return "你";
+        String uin = core().resolveSenderUin(msg);
+        String name = msg.userName == null ? "" : msg.userName.trim();
+        if (name.isEmpty()) return uin.isEmpty() ? "某人" : uin;
+        return uin.isEmpty() ? name : name + "(" + uin + ")";
+    }
+
+    /** 记一条最近聊天：没触发回复的消息也要记，否则下次 AI 根本不知道群里刚才聊了什么 */
+    private void recordChat(String targetId, String speaker, String content) {
+        if (targetId == null || content == null) return;
+        String text = content.trim();
+        if (text.isEmpty()) return;
+        if (text.length() > 200) text = text.substring(0, 200) + "…";
+        String line = new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date())
+                + " " + (speaker == null || speaker.isEmpty() ? "某人" : speaker) + "：" + text;
+        synchronized (recentChat) {
+            Deque<String> list = recentChat.get(targetId);
+            if (list == null) {
+                list = new ArrayDeque<>();
+                recentChat.put(targetId, list);
+            }
+            list.addLast(line);
+            while (list.size() > MAX_RECENT_CHAT) list.removeFirst();
+        }
+    }
+
+    private void clearRecentChat(String targetId) {
+        synchronized (recentChat) {
+            if (targetId == null) recentChat.clear();
+            else recentChat.remove(targetId);
+        }
+    }
+
+    /** 把最近聊天记录拼成一段文本；总量限制在 MAX_RECENT_CHAT_CHARS 字，超出时从最旧的丢 */
+    private String recentChatBlock(String targetId) {
+        List<String> lines;
+        synchronized (recentChat) {
+            Deque<String> list = recentChat.get(targetId);
+            if (list == null || list.isEmpty()) return "";
+            lines = new ArrayList<>(list);
+        }
+        List<String> keep = new ArrayList<>();
+        int total = 0;
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            String line = lines.get(i);
+            if (total + line.length() > MAX_RECENT_CHAT_CHARS) break;
+            total += line.length();
+            keep.add(0, line);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String line : keep) sb.append(line).append('\n');
+        return sb.toString();
     }
 
     // ---------------------------------------------------------------- 消息入口
@@ -534,9 +883,19 @@ public class ColdRainAi {
                 trigger = Math.random() * 100 < rate;
             }
         } else {
-            trigger = admin || core().getConfigBoolean(CFG_PRIVATE_ALL, false);
+            trigger = admin || (isPrivateOn(targetId) && Math.random() * 100 < privateRateOf(targetId));
         }
-        if (!trigger) return;
+        if (!trigger) {
+            // 没触发回复的消息也要进最近聊天记录，否则下次 AI 完全不知道中间聊了什么
+            StringBuilder note = new StringBuilder(text);
+            if (!msg.picList.isEmpty()) note.append(" [图片]");
+            String media = mediaNote(msg);
+            if (!media.isEmpty()) note.append(' ').append(media);
+            String poke = pokeNote(msg);
+            if (!poke.isEmpty()) note.append(' ').append(poke);
+            recordChat(targetId, speakerOf(msg, myUin), note.toString());
+            return;
+        }
 
         // 引用消息：把被引用的那条也取出来，文字和图片一起喂给 AI
         String quotedText = "";
@@ -565,7 +924,7 @@ public class ColdRainAi {
             String quotedMedia = mediaNote(quoted);
             if (!quotedMedia.isEmpty()) quotedText = (quotedText + " " + quotedMedia).trim();
             if (quoted.userName != null) quotedSender = quoted.userName.trim();
-            LogUtils.i(TAG, "引用消息 text=" + quotedText + " pic=" + quotedImgUrl);
+            // LogUtils.d(TAG, "引用消息 text=" + truncate(quotedText, 200) + " pic=" + quotedImgUrl);
         }
         boolean hasQuote = !quotedText.isEmpty() || !quotedImgUrl.isEmpty();
 
@@ -712,7 +1071,11 @@ public class ColdRainAi {
                     int n = history.size();
                     history.clear();
                     saveHistory();
-                    replyText = "已清空全部 " + n + " 个会话的聊天记忆";
+                    clearRecentChat(null);
+                    summaries.clear();
+                    summaryFailedAt.clear();
+                    saveSummaries();
+                    replyText = "已清空全部 " + n + " 个会话的聊天记忆（含长期记忆）";
                 } else {
                     loadHistory();
                     List<JSONObject> old = history.remove(targetId);
@@ -721,6 +1084,10 @@ public class ColdRainAi {
                         synchronized (old) { n = old.size(); }
                     }
                     saveHistory();
+                    clearRecentChat(targetId);
+                    summaries.remove(targetId);
+                    summaryFailedAt.remove(targetId);
+                    saveSummaries();
                     replyText = n > 0 ? ("已清空本会话的聊天记忆（" + n + " 条）") : "本会话本来就没有聊天记忆";
                 }
                 break;
@@ -751,15 +1118,21 @@ public class ColdRainAi {
                 break;
             }
             case "/rate": {
-                if (!isGroup) {
-                    replyText = "回复概率只能按群设置，私聊不用设";
-                } else if (arg.isEmpty()) {
-                    replyText = "本群 AI：" + (isOn(group) ? "开启" : "关闭")
-                            + "，随机回复概率：" + rateOf(group) + "%"
+                // 群按群号、私聊按好友 QQ 号各存一份概率
+                String rateKey = isGroup ? KEY_RATE_PREFIX + group : KEY_PRIVATE_RATE_PREFIX + targetId;
+                int curRate = isGroup ? rateOf(group) : privateRateOf(targetId);
+                String who = isGroup ? "本群" : "该好友私聊";
+                if (arg.isEmpty()) {
+                    replyText = isGroup
+                            ? ("本群 AI：" + (isOn(group) ? "开启" : "关闭")
+                            + "，随机回复概率：" + curRate + "%"
                             + "，艾特回复频率：" + atRateOf(group) + "%（代管始终 100%）"
                             + "，艾特模式：" + (isUnlimitedAt(group)
                             ? "无限制（所有人艾特都回）" : "限制（代管艾特必回，其他人按频率）")
-                            + "\n设置用 /rate 50，艾特频率用 /atRate 50";
+                            + "\n设置用 /rate 50，艾特频率用 /atRate 50")
+                            : ("该好友私聊 AI：" + (isPrivateOn(targetId) ? "开启" : "关闭")
+                            + "，回复概率：" + curRate + "%（主人 / 代管始终回复）"
+                            + "\n设置用 /rate 50");
                 } else {
                     int pct;
                     try {
@@ -768,14 +1141,18 @@ public class ColdRainAi {
                         pct = -1;
                     }
                     if (pct < 0 || pct > 100) {
-                        replyText = "概率要 0-100 的整数，例如 /rate 50（本群当前 " + rateOf(group) + "%）";
+                        replyText = "概率要 0-100 的整数，例如 /rate 50（" + who + "当前 " + curRate + "%）";
                     } else {
-                        int oldRate = rateOf(group);
-                        core().setConfigInt(KEY_RATE_PREFIX + group, pct);
-                        replyText = pct == 0
+                        int oldRate = curRate;
+                        core().setConfigInt(rateKey, pct);
+                        replyText = !isGroup
+                                ? (pct == 0
+                                ? ("该好友私聊已关闭随机回复（当前 0%，主人 / 代管仍然回）")
+                                : ("该好友私聊回复概率：" + oldRate + "% → " + pct + "%"))
+                                : (pct == 0
                                 ? ("本群已关闭随机回复（当前 0%，艾特按 " + atRateOf(group)
                                 + "% 频率，代管艾特必回）")
-                                : ("本群回复概率：" + oldRate + "% → " + pct + "%");
+                                : ("本群回复概率：" + oldRate + "% → " + pct + "%"));
                     }
                 }
                 break;
@@ -831,14 +1208,24 @@ public class ColdRainAi {
             case "/on":
             case "/off": {
                 boolean turnOn = "/on".equals(cmd);
-                if ("all".equalsIgnoreCase(arg)) {
+                if (!isGroup) {
+                    if ("all".equalsIgnoreCase(arg)) {
+                        core().setConfigBoolean(CFG_PRIVATE_ALL, turnOn);
+                        replyText = turnOn
+                                ? "已开启所有好友的私聊 AI（单独 /off 过的好友仍然关闭）"
+                                : "已关闭所有好友的私聊 AI（主人 / 代管私聊仍然会回），需要单独开启就对该好友发 /on";
+                    } else {
+                        core().setConfigString(KEY_PRIVATE_ON_PREFIX + targetId, turnOn ? "1" : "0");
+                        replyText = turnOn
+                                ? "该好友的私聊 AI 已开启"
+                                : "该好友的私聊 AI 已关闭（主人 / 代管不受影响），重新开启发 /on";
+                    }
+                } else if ("all".equalsIgnoreCase(arg)) {
                     int cleared = clearPerGroupOn();
                     core().setConfigBoolean(CFG_ON_ALL, turnOn);
                     replyText = turnOn
                             ? ("已开启所有群 AI（清除了 " + cleared + " 个单群开关）")
                             : ("已关闭所有群 AI（清除了 " + cleared + " 个单群开关），需要单群开启就发 /on");
-                } else if (!isGroup) {
-                    replyText = "开关只能按群设置，全部群用 /on all、/off all";
                 } else if (turnOn) {
                     core().setConfigString(KEY_ON_PREFIX + group, "1");
                     replyText = "本群 AI 已开启（当前随机回复概率 " + rateOf(group) + "%）";
@@ -848,18 +1235,50 @@ public class ColdRainAi {
                 }
                 break;
             }
+            case "/think": {
+                // 思考强度按会话存：群里 targetId 就是群号，私聊里是好友 QQ 号
+                boolean globalOn = core().getConfigBoolean(CFG_THINKING, true);
+                String local = groupThinkingEffort(targetId);
+                String current = local.isEmpty() ? "跟随全局（" + globalThinkingEffort() + "）" : local;
+                String who = isGroup ? "本群" : "该好友私聊";
+                if (arg.isEmpty()) {
+                    replyText = who + "思考强度：" + current
+                            + "\n思考开关（全局）：" + (globalOn ? "开启" : "关闭")
+                            + "\n设置用 /think low、/think high、/think max，/think 默认 恢复跟随全局";
+                } else {
+                    String effort = normalizeEffort(arg);
+                    boolean reset = "默认".equals(arg) || "default".equalsIgnoreCase(arg);
+                    if (reset) {
+                        core().setConfigString(KEY_THINK_EFFORT_PREFIX + targetId, "");
+                        replyText = who + "思考强度已恢复跟随全局：" + globalThinkingEffort();
+                    } else {
+                        core().setConfigString(KEY_THINK_EFFORT_PREFIX + targetId, effort);
+                        replyText = who + "思考强度：" + effort + "（思考开关仍跟随全局："
+                                + (globalOn ? "开启" : "关闭") + "）";
+                        if (!globalOn) {
+                            replyText = replyText + "\n注意：全局思考已关闭，本群设置暂时不生效";
+                        }
+                    }
+                }
+                break;
+            }
             case "/help":
                 replyText = "【大肥鱼AI 指令】（仅代管可用，需先打开面板总开关）\n"
                         + "面板总开关：" + (isEnabled() ? "开启" : "关闭") + "\n"
-                        + (isGroup ? ("本群 AI：" + (isOn(group) ? "开启" : "关闭") + "\n") : "")
+                        + (isGroup ? ("本群 AI：" + (isOn(group) ? "开启" : "关闭") + "\n")
+                        : ("该好友私聊 AI：" + (isPrivateOn(targetId) ? "开启" : "关闭")
+                        + "（所有好友：" + (core().getConfigBoolean(CFG_PRIVATE_ALL, false) ? "开启" : "关闭")
+                        + "，主人 / 代管私聊始终回复）\n"))
                         + "/on 开启本群 AI，/on all 开启所有群\n"
                         + "/off 关闭本群 AI（艾特也不回），/off all 关闭所有群\n"
+                        + "私聊里：/on 开启该好友，/on all 开启所有好友，/off 对应关闭\n"
                         + "/clear 清空本会话聊天记忆（/clear all 清全部）\n"
                         + "/memory 名字 内容 记一条长期记忆\n"
-                        + "/rate 50 设置本群随机回复概率 0-100，不带参数看当前状态\n"
+                        + "/rate 50 设置本群随机回复概率 0-100（私聊里设置该好友的回复概率），不带参数看当前状态\n"
                         + "/atRate 50 设置限制模式下艾特回复频率 0-100（默认 100）\n"
                         + "/unlimitedAt 所有人艾特都回复（默认）\n"
                         + "/limitedAt 代管艾特必回，其他人按艾特频率\n"
+                        + "/think low|high|max 设置本会话思考强度（私聊也可用，/think 默认 恢复跟随全局）\n"
                         + "/help 看这份帮助";
                 break;
             default:
@@ -883,6 +1302,7 @@ public class ColdRainAi {
                 return;
             }
             FunctionCalling.setCurrentMessage(msg);
+            String speaker = speakerOf(msg, core().getMyUin());
             int perm = core().aiPermissionLevel(msg);
             String context = buildContext(msg, isGroup, admin);
             JSONArray msgs = buildMessages(targetId, context, userText, imgUrl, true);
@@ -895,10 +1315,14 @@ public class ColdRainAi {
             }
             if (reply == null || reply.isEmpty()) {
                 LogUtils.e(TAG, "AI 未返回内容 target=" + targetId);
+                recordChat(targetId, speaker, userText);
                 return;
             }
             sendReply(msg, reply, isGroup, targetId);
-            appendHistory(targetId, userText, reply);
+            // 历史里带上发送者，AI 才知道这句话是谁说的
+            appendHistory(targetId, speaker + "：" + userText, reply);
+            recordChat(targetId, speaker, userText);
+            recordChat(targetId, "你", reply);
             maybeContinue(msg, targetId, isGroup, admin, reply);
         } catch (Throwable e) {
             LogUtils.e(TAG, "execute error: " + e.getMessage());
@@ -941,6 +1365,7 @@ public class ColdRainAi {
             if (extra.isEmpty() || extra.contains("[无]") || extra.contains("【无】")) return;
             sendReply(msg, extra, isGroup, targetId);
             appendHistory(targetId, "（自己补了一句）", extra);
+            recordChat(targetId, "你", extra);
         } catch (Throwable e) {
             LogUtils.e(TAG, "续话题失败: " + e.getMessage());
         } finally {
@@ -1065,6 +1490,7 @@ public class ColdRainAi {
             }
             sendReply(msg, reply, isGroup, targetId);
             appendHistory(targetId, "（系统）画图任务" + (ok ? "完成，图片：" + image : "失败：" + error), reply);
+            recordChat(targetId, "你", reply);
         } catch (Throwable e) {
             LogUtils.e(TAG, "生图审核失败: " + e.getMessage());
         } finally {
@@ -1113,17 +1539,38 @@ public class ColdRainAi {
         if (persona == null || persona.trim().isEmpty()) {
             persona = DEFAULT_PERSONA;
         }
-        String system = persona + "\n" + abilityRules()
+        String system = persona + "\n" + abilityRules(autoSplitEnabled())
                 + "\n当前会话 targetId=" + targetId + "\n";
+        loadSummaries();
+        String summary = summaries.get(targetId);
+        if (summary != null && !summary.trim().isEmpty()) {
+            system = system + "\n【长期记忆（更早对话压缩而成的事实，按这个记住人和事）】\n"
+                    + summary.trim() + "\n";
+        }
+        String recent = recentChatBlock(targetId);
+        if (!recent.isEmpty()) {
+            system = system + "\n【最近的聊天记录（按时间先后，包含你当时没回的消息，只作上下文）】\n"
+                    + recent;
+        }
 
         msgs.put(obj("role", "system", "content", system));
 
         loadHistory();
         List<JSONObject> hist = history.get(targetId);
         if (hist != null) {
+            // 按字数从新到旧取，防止单条超长把上下文顶爆；更早的内容有长期记忆摘要兜底
+            List<JSONObject> keep = new ArrayList<>();
             synchronized (hist) {
-                for (JSONObject item : hist) msgs.put(item);
+                int total = 0;
+                for (int i = hist.size() - 1; i >= 0; i--) {
+                    JSONObject item = hist.get(i);
+                    int len = item.optString("content", "").length() + 16;
+                    if (total + len > MAX_HISTORY_CHARS) break;
+                    total += len;
+                    keep.add(0, item);
+                }
             }
+            for (JSONObject item : keep) msgs.put(item);
         }
 
         String textPart = "【消息上下文】\n" + context + "\n\n【用户文本】\n"
@@ -1143,18 +1590,137 @@ public class ColdRainAi {
         return msgs;
     }
 
+    // ---------------------------------------------------------------- 连接预热
+
+    /**
+     * 后台预热 API 连接。
+     *
+     * 踩过的坑：DNS 常返回多个 IP，若排在第一个的 IP 不可达，HttpURLConnection 会一直等到
+     * connectTimeout 才换下一个地址，表现为“点了按钮很久之后才看到网络请求/才返回”。
+     * 这里提前在后台探一次，把可用连接留在连接池里，用户操作时直接命中。
+     */
+    public void warmUpAsync() {
+        Thread t = new Thread(() -> warmUp(4000), "ColdRainAi-WarmUp");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void warmUp(int connectTimeout) {
+        try {
+            String url = core().getConfigString(CFG_API_URL, DEFAULT_API_URL);
+            if (url == null || url.trim().isEmpty()) url = DEFAULT_API_URL;
+            HttpURLConnection conn = (HttpURLConnection) new URL(modelsUrl(url.trim())).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(connectTimeout);
+            conn.setReadTimeout(connectTimeout);
+            String key = core().getConfigString(CFG_API_KEY, "");
+            if (key != null && !key.trim().isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + key.trim());
+            }
+            // 401/403 也算预热成功：TCP+TLS 已建好，连接会回到池里
+            try {
+                java.io.InputStream in = conn.getInputStream();
+                if (in != null) in.close();
+            } catch (java.io.IOException e) {
+                java.io.InputStream err = conn.getErrorStream();
+                if (err != null) err.close();
+            }
+            // 注意：不能 disconnect()，那会把刚建好的连接也关掉
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 由 chat/completions 地址推出同源 /models 地址，用于连接预热 */
+    private static String modelsUrl(String apiUrl) {
+        try {
+            java.net.URL u = new java.net.URL(apiUrl);
+            return u.getProtocol() + "://" + u.getAuthority() + "/models";
+        } catch (Throwable e) {
+            return apiUrl;
+        }
+    }
+
     // ---------------------------------------------------------------- 请求
 
-    private JSONObject callAI(JSONArray msgs, boolean admin, int perm) {
+    private JSONObject callAI(JSONArray msgs, boolean admin, int perm, String targetId) {
         try {
-            return streamRequest(msgs, admin, perm);
+            return streamRequest(msgs, admin, perm, targetId);
         } catch (Throwable e) {
-            LogUtils.e(TAG, "请求失败: " + e.getMessage());
+            // 余额不足、限流、文本过长、Key 失效这类报错是常态，必须让用户看到原因
+            LAST_ERROR.set(friendlyError(e));
+            LogUtils.e(TAG, "请求失败: " + LAST_ERROR.get() + " | " + e.getMessage());
             return null;
         }
     }
 
-    private JSONObject streamRequest(JSONArray msgs, boolean admin, int perm) throws Exception {
+    /** 把异常翻成用户能看懂的一句话 */
+    private static String friendlyError(Throwable e) {
+        if (e instanceof AiError) return ((AiError) e).userMessage;
+        if (e instanceof IllegalStateException && e.getMessage() != null) return e.getMessage();
+        String name = e.getClass().getName();
+        if (e instanceof java.net.SocketTimeoutException) return "AI 请求失败：连接超时，网络不通或接口太慢";
+        if (e instanceof java.net.UnknownHostException) return "AI 请求失败：域名解析失败，检查接口地址或网络";
+        if (e instanceof java.net.ConnectException) return "AI 请求失败：连接被拒绝，接口地址或端口不对";
+        if (e instanceof javax.net.ssl.SSLException) return "AI 请求失败：TLS 握手失败，可能是代理或证书问题";
+        if (e instanceof java.io.IOException) return "AI 请求失败：网络异常（" + truncate(e.getMessage(), 100) + "）";
+        return "AI 请求失败：" + truncate(name + " " + (e.getMessage() == null ? "" : e.getMessage()), 150);
+    }
+
+    /** HTTP 非 200 时的可读报错：先按状态码给结论，再附服务商原始说明 */
+    private static String httpErrorText(int code, String detail) {
+        String hint;
+        if (code == 400) hint = "请求内容不合法（常见是文本过长或参数不对）";
+        else if (code == 401 || code == 403) hint = "API Key 无效、已失效或没有权限";
+        else if (code == 402) hint = "账户余额不足";
+        else if (code == 404) hint = "接口地址或模型名不存在";
+        else if (code == 413) hint = "文本过长，超出模型上下文限制";
+        else if (code == 422) hint = "请求参数不被接受（可能文本过长）";
+        else if (code == 429) hint = "请求太频繁或额度已用尽，稍后再试";
+        else if (code >= 500) hint = "AI 服务端故障，稍后再试";
+        else hint = "请求被拒绝";
+        String extra = extractErrorMessage(detail);
+        return "AI 接口报错：HTTP " + code + " · " + hint + (extra.isEmpty() ? "" : "（" + extra + "）");
+    }
+
+    /** 从错误响应体里挖出 error.message / message，挖不到就退回原文 */
+    private static String extractErrorMessage(String detail) {
+        if (detail == null || detail.trim().isEmpty()) return "";
+        String text = detail.trim();
+        try {
+            JSONObject json = new JSONObject(text);
+            JSONObject err = json.optJSONObject("error");
+            String msg = err != null ? err.optString("message", "") : json.optString("message", "");
+            if (msg != null && !msg.trim().isEmpty()) return truncate(msg.trim(), 80);
+        } catch (Throwable ignored) {
+        }
+        return truncate(text, 80);
+    }
+
+    /** 需要让用户看到原因的错误（供 runAgent 转成回复文字） */
+    private static final ThreadLocal<String> LAST_ERROR = new ThreadLocal<>();
+
+    private static volatile String lastReportedError = "";
+    private static volatile long lastReportedAt = 0L;
+
+    /** 允许沉默的场景（续话题等）同一错误限频，避免刷屏 */
+    private static boolean shouldReportError(String key) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (key != null && key.equals(lastReportedError) && now - lastReportedAt < 180000L) return false;
+        lastReportedError = key;
+        lastReportedAt = now;
+        return true;
+    }
+
+    private static class AiError extends RuntimeException {
+        final String userMessage;
+
+        AiError(String userMessage) {
+            super(userMessage);
+            this.userMessage = userMessage;
+        }
+    }
+
+    private JSONObject streamRequest(JSONArray msgs, boolean admin, int perm, String targetId) throws Exception {
         String url = core().getConfigString(CFG_API_URL, DEFAULT_API_URL);
         String key = core().getConfigString(CFG_API_KEY, "");
         String model = core().getConfigString(CFG_MODEL, DEFAULT_MODEL);
@@ -1170,7 +1736,7 @@ public class ColdRainAi {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setRequestMethod("POST");
         conn.setDoOutput(true);
-        conn.setConnectTimeout(15000);
+        conn.setConnectTimeout(6000);
         conn.setReadTimeout(120000);
         conn.setRequestProperty("Content-Type", "application/json");
         conn.setRequestProperty("Authorization", "Bearer " + key);
@@ -1180,6 +1746,8 @@ public class ColdRainAi {
         put(body, "model", model);
         put(body, "messages", msgs);
         put(body, "stream", true);
+        // 思考开关与强度：关闭时 none，开启时用本群覆盖或全局强度
+        put(body, "reasoning_effort", effortFor(targetId));
         // 注意：JSONObject 不会自动包装 List，必须显式转成 JSONArray，否则会被序列化成字符串导致 422
         JSONArray tools = new JSONArray();
         for (JSONObject tool : functionCalling.tools()) {
@@ -1208,7 +1776,7 @@ public class ColdRainAi {
             conn.disconnect();
             LogUtils.e(TAG, "HTTP " + code + " 响应=" + detail);
             LogUtils.e(TAG, "请求体=" + truncate(payload, 2000));
-            throw new RuntimeException("HTTP " + code + (detail.isEmpty() ? "" : " " + detail));
+            throw new AiError(httpErrorText(code, detail));
         }
 
         StringBuilder sb = new StringBuilder();
@@ -1276,8 +1844,63 @@ public class ColdRainAi {
         return out;
     }
 
-    private JSONArray buildToolCalls(Map<Integer, JSONObject> accumulator) {
-        JSONArray calls = new JSONArray();
+    /** 纯文本请求（不流式、不带工具）：只给长期记忆压缩用，失败返回空 */
+    private String plainRequest(JSONArray msgs) throws Exception {
+        String url = core().getConfigString(CFG_API_URL, DEFAULT_API_URL);
+        String key = core().getConfigString(CFG_API_KEY, "");
+        String model = core().getConfigString(CFG_MODEL, DEFAULT_MODEL);
+        if (url == null || url.trim().isEmpty()) url = DEFAULT_API_URL;
+        if (model == null || model.trim().isEmpty()) model = DEFAULT_MODEL;
+        key = key == null ? "" : key.trim();
+        if (key.isEmpty()) return "";
+
+        HttpURLConnection conn = (HttpURLConnection) new URL(url.trim()).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setConnectTimeout(6000);
+        conn.setReadTimeout(60000);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("Authorization", "Bearer " + key);
+
+        JSONObject body = new JSONObject();
+        put(body, "model", model.trim());
+        put(body, "messages", msgs);
+        put(body, "stream", false);
+
+        OutputStream os = conn.getOutputStream();
+        try {
+            os.write(body.toString().getBytes("UTF-8"));
+        } finally {
+            os.close();
+        }
+
+        int code = conn.getResponseCode();
+        if (code != 200) {
+            String detail = readError(conn);
+            conn.disconnect();
+            LogUtils.e(TAG, "摘要请求 HTTP " + code + " " + detail);
+            return "";
+        }
+
+        StringBuilder sb = new StringBuilder();
+        BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+        try {
+            String line;
+            while ((line = reader.readLine()) != null) sb.append(line);
+        } finally {
+            reader.close();
+            conn.disconnect();
+        }
+
+        JSONObject res = new JSONObject(sb.toString());
+        JSONArray choices = res.optJSONArray("choices");
+        if (choices == null || choices.length() == 0) return "";
+        JSONObject first = choices.optJSONObject(0);
+        JSONObject message = first == null ? null : first.optJSONObject("message");
+        return message == null ? "" : message.optString("content", "");
+    }
+
+    private JSONArray buildToolCalls(Map<Integer, JSONObject> accumulator) {        JSONArray calls = new JSONArray();
         List<Integer> keys = new ArrayList<>(accumulator.keySet());
         Collections.sort(keys);
         for (int i = 0; i < keys.size(); i++) {
@@ -1313,13 +1936,10 @@ public class ColdRainAi {
         String lastText = "";
         int toolCount = 0;
         boolean toolFailed = false;
+        LAST_ERROR.remove();
         for (int round = 0; round < MAX_ROUNDS; round++) {
-            JSONObject msg = callAI(msgs, admin, perm);
-            if (msg == null) {
-                // 请求失败/超时：如果前面已经在干活了，别一句不交代就消失
-                if (lastText.isEmpty() && silentFallback) lastText = fallbackAfterTools(toolCount, toolFailed);
-                return lastText.isEmpty() ? null : lastText;
-            }
+            JSONObject msg = callAI(msgs, admin, perm, targetId);
+            if (msg == null) break;
             String content = msg.optString("content", "");
             if (!content.trim().isEmpty()) lastText = content.trim();
 
@@ -1344,12 +1964,12 @@ public class ColdRainAi {
                     result = functionCalling.call(name, args);
                     toolCount++;
                     if (result != null && result.contains("\"ok\":false")) toolFailed = true;
-                    LogUtils.i(TAG, "工具 " + name + " 参数=" + args + " 结果=" + result);
+                    // LogUtils.d(TAG, "工具 " + name + " 参数=" + truncate(args, 200) + " 结果=" + truncate(result, 200));
                 } else if (McpClient.hasTool(name, perm)) {
                     result = McpClient.call(name, args, perm);
                     toolCount++;
                     if (result != null && result.contains("\"ok\":false")) toolFailed = true;
-                    LogUtils.i(TAG, "MCP工具 " + name + " 参数=" + args + " 结果=" + result);
+                    // LogUtils.d(TAG, "MCP工具 " + name + " 参数=" + truncate(args, 200) + " 结果=" + truncate(result, 200));
                 } else if (McpClient.exists(name)) {
                     // 工具存在但当前身份权限不够
                     result = "{\"ok\":false,\"error\":\"权限不足：这组 MCP 工具要求更高权限\"}";
@@ -1367,8 +1987,17 @@ public class ColdRainAi {
                 msgs.put(toolMsg);
             }
         }
+        // 请求失败时优先把原因告诉用户（余额不足/限流/文本过长/Key 失效都要能看到）
+        if (lastText.isEmpty()) {
+            String error = LAST_ERROR.get();
+            if (error != null && !error.isEmpty()) {
+                // 允许沉默的场景（续话题定时器）同一错误限频，别刷屏
+                lastText = (silentFallback || shouldReportError(error)) ? error : "";
+            }
+        }
         // 工具跑完但模型一个字都没交代（或轮次用尽）：补一句，别让主人以为没干活
         if (lastText.isEmpty() && silentFallback) lastText = fallbackAfterTools(toolCount, toolFailed);
+        LAST_ERROR.remove();
         return lastText.isEmpty() ? null : lastText;
     }
 
@@ -1383,12 +2012,79 @@ public class ColdRainAi {
 
     // ---------------------------------------------------------------- 发送
 
+    /**
+     * 把回复拆成待发送的片段：普通文本按行拆成多条，代码块（``` / ~~~ 围起来的部分）
+     * 整体保留成一段，避免把代码或 Markdown 按换行拆碎发出去。
+     * 空行只当分隔，不单独发；代码块没闭合（输出被截断）也整段发，别丢内容。
+     */
+    private static List<String> splitReply(String reply) {
+        List<String> out = new ArrayList<>();
+        if (reply == null) return out;
+        String[] lines = reply.split("\n", -1);
+        String fence = null;          // 当前代码块的围栏符号，null 表示不在代码块里
+        StringBuilder block = null;   // 正在收集的代码块
+        for (String raw : lines) {
+            String line = raw == null ? "" : raw;
+            String trimmed = line.trim();
+            if (fence == null) {
+                String marker = fenceMarker(trimmed);
+                if (marker != null) {
+                    fence = marker;
+                    block = new StringBuilder(line);
+                    continue;
+                }
+                if (trimmed.isEmpty()) continue;
+                out.add(trimmed);
+            } else {
+                block.append('\n').append(line);
+                if (isClosingFence(trimmed, fence)) {
+                    out.add(block.toString().trim());
+                    block = null;
+                    fence = null;
+                }
+            }
+        }
+        // 没等到闭合围栏：整段照发，至少内容不会丢
+        if (block != null) {
+            String text = block.toString().trim();
+            if (!text.isEmpty()) out.add(text);
+        }
+        return out;
+    }
+
+    /** 行首代码围栏（``` 或 ~~~，至少三个），不是围栏返回 null */
+    private static String fenceMarker(String trimmed) {
+        if (trimmed.length() < 3) return null;
+        char c = trimmed.charAt(0);
+        if (c != '`' && c != '~') return null;
+        int i = 0;
+        while (i < trimmed.length() && trimmed.charAt(i) == c) i++;
+        if (i < 3) return null;
+        return trimmed.substring(0, i);
+    }
+
+    /** 闭合围栏：整行只有同一种围栏字符，且不少于开头的长度 */
+    private static boolean isClosingFence(String trimmed, String open) {
+        if (trimmed.isEmpty() || trimmed.length() < open.length()) return false;
+        char c = open.charAt(0);
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (trimmed.charAt(i) != c) return false;
+        }
+        return true;
+    }
+
     private void sendReply(MsgData msg, String reply, boolean isGroup, String targetId) {
-        String[] lines = reply.split("\n");
+        if (reply == null || reply.trim().isEmpty()) return;
+        // 自动断句关闭：接口只请求一次，模型输出完整后整段作为一条消息发出
+        if (!autoSplitEnabled()) {
+            sendReplyAsOne(msg, reply);
+            return;
+        }
+        List<String> segments = splitReply(reply);
         boolean autoVoiceUsed = false;
-        for (String line : lines) {
-            if (line == null) continue;
-            String one = line.trim();
+        for (String segment : segments) {
+            if (segment == null) continue;
+            String one = segment.trim();
             if (one.isEmpty()) continue;
             // 模型偶尔会把输入里的标记一起吐出来，清掉，别让 [戳一戳] 这种发到群里
             one = one.replaceAll("[\\[【](?:戳一戳|被戳|视频)[\\]】]", "").trim();
@@ -1436,6 +2132,46 @@ public class ColdRainAi {
             sendText(msg, one);
             sleep(300);
         }
+    }
+
+    /**
+     * 自动断句关闭时的发送：整段回复作为一条消息。
+     * 接口本来就等流结束才拿到完整文本，所以这里只发一次；内容为空则什么都不发。
+     */
+    private void sendReplyAsOne(MsgData msg, String reply) {
+        String whole = reply == null ? "" : reply.trim();
+        // 模型偶尔会把输入里的标记一起吐出来，清掉，别让 [戳一戳] 这种发到群里
+        whole = whole.replaceAll("[\\[【](?:戳一戳|被戳|视频)[\\]】]", "").trim();
+        if (whole.isEmpty()) return;
+
+        boolean explicitVoice = whole.startsWith("[语音]") || whole.startsWith("【语音】");
+        if (!explicitVoice) {
+            sendText(msg, whole);
+            return;
+        }
+        String ttsText = whole.replaceFirst("^\\[语音\\]|^【语音】", "").trim();
+        if (ttsText.isEmpty()) return;
+        if (ttsText.replaceAll("\\s", "").length() <= VOICE_MAX_CHARS) {
+            String mp3 = tts(ttsText);
+            if (mp3 != null) {
+                String silk = api.mp3ToSilk(mp3);
+                String voicePath = silk != null && !silk.isEmpty() ? silk : mp3;
+                boolean sent = false;
+                try {
+                    sent = msg.contact != null && MsgTool.sendPtt(msg.contact, voicePath);
+                } catch (Throwable e) {
+                    LogUtils.e(TAG, "发送语音失败: " + e.getMessage());
+                }
+                if (sent) {
+                    // 和断句模式一致：显式要求语音时再补一条文字
+                    sleep(200);
+                    sendText(msg, ttsText);
+                    return;
+                }
+            }
+        }
+        // 语音太长或没发出去：退回文字，别丢消息
+        sendText(msg, ttsText);
     }
 
     /** 机制决定要不要把这句话转成语音：短、带情绪、没有数字英文链接，且面板里选过音色 */

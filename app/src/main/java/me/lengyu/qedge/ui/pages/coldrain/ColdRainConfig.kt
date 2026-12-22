@@ -104,7 +104,8 @@ object ColdRainConfig {
         FeatureItem("feature_autoadmin", "自助上管", "自助申请管理员", "高级"),
         FeatureItem("feature_title", "头衔功能", "专属头衔管理", "高级"),
         FeatureItem("feature_like", "赞我点赞", "互赞、名片赞", "高级"),
-        FeatureItem("feature_at", "艾特处理", "艾特回复、禁言、提醒", "高级")
+        FeatureItem("feature_at", "艾特处理", "艾特回复、禁言、提醒", "高级"),
+        FeatureItem("feature_admin_manage", "代管功能", "增删本群/全局代管、查看代管列表", "高级")
     )
 
     fun isFeatureEnabled(key: String): Boolean {
@@ -114,6 +115,8 @@ object ColdRainConfig {
 
     fun setFeatureEnabled(key: String, enabled: Boolean) {
         setBoolean(key, enabled)
+        // 关闭时立即落盘：正常保存是异步的，进程随即被回收会丢配置，重启后又变回开启
+        if (!enabled) me.lengyu.qedge.coldrain.ColdRainCore.getInstance().flushNow()
     }
 
     val categories = listOf(

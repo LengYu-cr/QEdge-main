@@ -79,16 +79,13 @@ object DownloadEmotion : BaseApiHookItem<DownloadEmotion.DownloadEmotionListener
                 for ((index, videoPath) in videoList.withIndex()) {
                     if (videoPath.isEmpty()) continue
                     runCatching {
-                        val src = File(videoPath)
-                        if (!src.exists() || !src.isFile){
-                            Toasts.toast("视频文件不存在,请先预览视频")
-                            return@runCatching
-                        }
                         val ext = getVideoExt(videoPath)
                         val fileName = "video_${System.currentTimeMillis()}_${index}$ext"
                         val dst = File(videoSaveDir, fileName)
-                        if (copyFile(src, dst)) {
+                        if (saveEntry(videoPath, dst)) {
                             downloadedFiles.add(dst)
+                        } else {
+                            Toasts.toast("视频文件不存在,请先预览视频")
                         }
                     }
                 }
@@ -96,16 +93,13 @@ object DownloadEmotion : BaseApiHookItem<DownloadEmotion.DownloadEmotionListener
                 for ((index, pttPath) in pttList.withIndex()) {
                     if (pttPath.isEmpty()) continue
                     runCatching {
-                        val src = File(pttPath)
-                        if (!src.exists() || !src.isFile) {
-                            Toasts.toast("语音文件不存在,请先预览语音")
-                            return@runCatching
-                        }
                         val ext = getPttsExt(pttPath)
                         val fileName = "ptt_${System.currentTimeMillis()}_${index}$ext"
                         val dst = File(pttSaveDir, fileName)
-                        if (copyFile(src, dst)) {
+                        if (saveEntry(pttPath, dst)) {
                             downloadedFiles.add(dst)
+                        } else {
+                            Toasts.toast("语音文件不存在,请先预览语音")
                         }
                     }
                 }
@@ -161,6 +155,16 @@ object DownloadEmotion : BaseApiHookItem<DownloadEmotion.DownloadEmotionListener
         }
     }
 
+    /** 列表项可能是在线链接（直接下载）或 file:// 本地路径（复制），本地文件不存在返回 false */
+    private fun saveEntry(entry: String, dst: File): Boolean {
+        if (entry.startsWith("http://") || entry.startsWith("https://")) {
+            return HttpUtils.downloadSync(entry, dst.absolutePath)
+        }
+        val src = File(MsgData.toLocalPath(entry))
+        if (!src.exists() || !src.isFile) return false
+        return copyFile(src, dst)
+    }
+
     private fun getVideoExt(path: String): String {
         val lower = path.lowercase(Locale.getDefault())
         return when {
@@ -182,6 +186,7 @@ object DownloadEmotion : BaseApiHookItem<DownloadEmotion.DownloadEmotionListener
             lower.endsWith(".amr") -> ".amr"
             lower.endsWith(".m4a") -> ".m4a"
             lower.endsWith(".wav") -> ".wav"
+            lower.contains(".mp3") -> ".mp3"
             else -> ".amr"
         }
     }

@@ -1,10 +1,11 @@
 package me.lengyu.qedge.hook.item
 
+import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
 import me.lengyu.qedge.utils.HostInfo
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -12,6 +13,7 @@ import java.io.File
 import java.io.FileWriter
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.lang.reflect.Method
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.BlockingQueue
@@ -57,6 +59,15 @@ object QLogRedirect : BaseSwitchHookItem() {
     @Volatile
     private var cachedMode: String? = null
 
+    /**
+     * 原方法直呼是否可用。FPA 的原方法调用最终走反射 Method.invoke，
+     * QLog.addLogItem 是 private static，未放开访问权限时会抛 IllegalAccessException，
+     * 该异常会直接冒泡到宿主线程导致 QQ 崩溃。一旦确认不可用就永久降级为“丢弃该条日志”，
+     * 保证 Hook 回调绝不向宿主抛异常。
+     */
+    @Volatile
+    private var originalInvokeBroken = false
+
     private fun getMode(): String {
         cachedMode?.let { return it }
         return ModuleConfig.getString(KEY_MODE, MODE_OFF).also { cachedMode = it }
@@ -78,31 +89,40 @@ object QLogRedirect : BaseSwitchHookItem() {
         startWriter()
 
         // addLogItem：d/e/i/w 最终落点，替换为写入本目录并丢弃原逻辑(不 invoke 原方法)。
+        // QQ 9.3.90 为 5 参数，TIM 4.1.0 追加了 long 参数；按前 5 个参数类型匹配，两种都覆盖。
         try {
-            val addLogItem = XposedHelpers.findMethodExact(
-                clazz, "addLogItem",
-                Byte::class.javaPrimitiveType, String::class.java,
-                Int::class.javaPrimitiveType, String::class.java, Throwable::class.java
-            )
-            HookUtils.hookReplace(addLogItem) { param ->
-                val mode = getMode()
-                if (mode == MODE_OFF) {
-                    HookUtils.invokeOriginalMethod(param)
-                    return@hookReplace null
-                }
-                // 拦截：丢弃原日志(不 invoke 原方法)。redirect 模式额外写入本地文件。
-                if (mode == MODE_REDIRECT) {
-                    try {
-                        val levelByte = (param.args[0] as? Number)?.toByte() ?: byteArrayOf(1)[0]
-                        val tag = param.args[1] as? String ?: ""
-                        val msg = param.args[3] as? String ?: ""
-                        val th = param.args[4] as? Throwable
-                        writeLog(levelByte, tag, msg, th)
-                    } catch (t: Throwable) {
-                        LogUtils.e(TAG, "addLogItem write error: ${t.message}")
+            val addLogItems = clazz.declaredMethods.filter {
+                it.name == "addLogItem" &&
+                    it.parameterTypes.size >= 5 &&
+                    it.parameterTypes[0] == Byte::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == String::class.java &&
+                    it.parameterTypes[2] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[3] == String::class.java &&
+                    it.parameterTypes[4] == Throwable::class.java
+            }
+            if (addLogItems.isEmpty()) throw NoSuchMethodException("addLogItem")
+            for (addLogItem in addLogItems) {
+                makeAccessible(addLogItem)
+                addLogItem.hookReplace { param ->
+                    val mode = getMode()
+                    if (mode == MODE_OFF) {
+                        invokeOriginalQuietly(param)
+                        return@hookReplace null
                     }
+                    // 拦截：丢弃原日志(不 invoke 原方法)。redirect 模式额外写入本地文件。
+                    if (mode == MODE_REDIRECT) {
+                        try {
+                            val levelByte = (param.args[0] as? Number)?.toByte() ?: byteArrayOf(1)[0]
+                            val tag = param.args[1] as? String ?: ""
+                            val msg = param.args[3] as? String ?: ""
+                            val th = param.args[4] as? Throwable
+                            writeLog(levelByte, tag, msg, th)
+                        } catch (t: Throwable) {
+                            LogUtils.e(TAG, "addLogItem write error: ${t.message}")
+                        }
+                    }
+                    null
                 }
-                null
             }
         } catch (e: Throwable) {
             LogUtils.e(TAG, "hook addLogItem error: ${e.message}")
@@ -114,13 +134,35 @@ object QLogRedirect : BaseSwitchHookItem() {
                 clazz, "handleAndroidRoomLogPrint",
                 String::class.java, String::class.java, String::class.java
             )
-            HookUtils.hookReplace(printMethod) { param ->
+            makeAccessible(printMethod)
+            printMethod.hookReplace { param ->
                 // off 时放行原 logcat/beacon，拦截/重定向时丢弃
-                if (getMode() == MODE_OFF) HookUtils.invokeOriginalMethod(param)
+                if (getMode() == MODE_OFF) invokeOriginalQuietly(param)
                 null
             }
         } catch (e: Throwable) {
             LogUtils.e(TAG, "hook handleAndroidRoomLogPrint error: ${e.message}")
+        }
+    }
+
+    /** 放开私有成员访问权限：FPA 的原方法直呼依赖反射调用，不放开会抛 IllegalAccessException */
+    private fun makeAccessible(method: Method) {
+        try {
+            method.isAccessible = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 放行原日志(off 模式)，任何异常都不允许回传给宿主线程；不可调用时降级为丢弃 */
+    private fun invokeOriginalQuietly(param: XC_MethodHook.MethodHookParam) {
+        if (originalInvokeBroken) return
+        try {
+            param.invokeOriginal()
+        } catch (e: IllegalAccessException) {
+            originalInvokeBroken = true
+            LogUtils.e(TAG, "invokeOriginal addLogItem/handleAndroidRoomLogPrint illegal access, degrade to drop: ${e.message}")
+        } catch (t: Throwable) {
+            // 原日志方法自身异常：仅丢弃这条日志，避免把宿主日志调用变成崩溃
         }
     }
 

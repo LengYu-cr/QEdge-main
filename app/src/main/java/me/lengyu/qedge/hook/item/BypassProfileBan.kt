@@ -2,7 +2,7 @@ package me.lengyu.qedge.hook.item
 
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -57,7 +57,7 @@ object BypassProfileBan : BaseSwitchHookItem() {
         try {
             val activityClass = Class.forName(FRIEND_ACTIVITY, false, classLoader)
             for (m in activityClass.declaredMethods.filter { it.name == "updateNameArrayByCard" }) {
-                HookUtils.hookBefore(m) { param ->
+                m.hookBefore { param ->
                     try {
                         val info = XposedHelpers.getObjectField(param.thisObject, "mProfileCardInfo")
                         val card = XposedHelpers.getObjectField(info, "card")
@@ -78,7 +78,7 @@ object BypassProfileBan : BaseSwitchHookItem() {
                     } catch (_: Throwable) {
                     }
                 }
-                HookUtils.hookAfter(m) { param ->
+                m.hookAfter { param ->
                     try {
                         val info = XposedHelpers.getObjectField(param.thisObject, "mProfileCardInfo")
                         val nick = nicknameBackup[param.thisObject]
@@ -125,7 +125,7 @@ object BypassProfileBan : BaseSwitchHookItem() {
             for (name in targets) {
                 val methods = activityClass.declaredMethods.filter { it.name == name }
                 for (method in methods) {
-                    HookUtils.hookBefore(method) { param ->
+                    method.hookBefore { param ->
                         if (isEnabled()) resetForbidFields(param.thisObject)
                     }
                     hookedCount++
@@ -172,8 +172,8 @@ object BypassProfileBan : BaseSwitchHookItem() {
             val infoClass = Class.forName(PROFILE_CARD_INFO, false, classLoader)
             val method = XposedHelpers.findMethodExact(helperClass, "isForbidByAnyType", infoClass)
             
-            HookUtils.hookReplace(method) { param ->
-                if (!isEnabled()) return@hookReplace HookUtils.invokeOriginalMethod(param)
+            method.hookReplace { param ->
+                if (!isEnabled()) return@hookReplace param.invokeOriginal()
                 // 强制返回 false，表示非封禁账号
                 false
             }
@@ -200,8 +200,8 @@ object BypassProfileBan : BaseSwitchHookItem() {
 
             // LogUtils.i(TAG, "匹配到 isForbidBySpecifyTypes 签名: " + method.toGenericString())
 
-            HookUtils.hookReplace(method) { param ->
-                if (!isEnabled()) return@hookReplace HookUtils.invokeOriginalMethod(param)
+            method.hookReplace { param ->
+                if (!isEnabled()) return@hookReplace param.invokeOriginal()
                 // 强制返回 false，不匹配任何封禁码
                 false
             }

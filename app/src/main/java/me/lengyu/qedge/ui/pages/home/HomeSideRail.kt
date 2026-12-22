@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
@@ -21,6 +22,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
@@ -45,7 +50,6 @@ internal data class HomeRailAction(
 
 @Composable
 internal fun HomeScaffold(
-    currentTime: LocalTime,
     actions: List<HomeRailAction>,
     modifier: Modifier = Modifier,
     content: @Composable (ToggleDrawer: () -> Unit) -> Unit
@@ -65,7 +69,7 @@ internal fun HomeScaffold(
 
     var drawerOpen by remember { mutableStateOf(false) }
 
-    val drawerWidthDp = 110.dp
+    val drawerWidthDp = 124.dp
 
     // 抽屉偏移动画
     val drawerOffset by animateDpAsState(
@@ -162,7 +166,6 @@ internal fun HomeScaffold(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
             HomeSideRail(
-                currentTime = currentTime,
                 contentColor = railContentColor,
                 actions = actions,
                 drawerOpen = drawerOpen,
@@ -191,7 +194,6 @@ internal fun HomeScaffold(
 
 @Composable
 private fun HomeSideRail(
-    currentTime: LocalTime,
     contentColor: Color,
     actions: List<HomeRailAction>,
     drawerOpen: Boolean,
@@ -244,7 +246,7 @@ private fun HomeSideRail(
         LazyColumn(
             modifier = Modifier.weight(1f),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom)
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)
         ) {
             itemsIndexed(actions, key = { _, it -> it.label }) { index, action ->
                 // 抽屉拉开时按钮自左向右依次浮入，形成空间的流向感
@@ -281,6 +283,15 @@ private fun HomeSideRail(
                             onActionClick()
                         }
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = action.label,
+                        color = contentColor.copy(alpha = 0.82f),
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -297,6 +308,17 @@ private fun HomeBatteryIndicator(
         batteryState.isCharging -> Color(0xFF34C759)
         (batteryState.level ?: 100) <= 20 -> Color(0xFFFF5A52)
         else -> contentColor.copy(alpha = 0.84f)
+    }
+    val boltPath = remember {
+        Path().apply {
+            moveTo(6.2f, 0f)
+            lineTo(1.8f, 9f)
+            lineTo(5f, 9f)
+            lineTo(3.8f, 16f)
+            lineTo(8.2f, 7f)
+            lineTo(5f, 7f)
+            close()
+        }
     }
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -336,13 +358,14 @@ private fun HomeBatteryIndicator(
             )
 
             if (batteryState.isCharging) {
-                Text(
-                    text = "⚡",
-                    modifier = Modifier.align(Alignment.Center),
-                    color = contentColor,
-                    fontSize = 9.sp,
-                    lineHeight = 9.sp
-                )
+                // 用路径画闪电，避免使用 emoji 字形
+                Canvas(modifier = Modifier.align(Alignment.Center).size(width = 7.dp, height = 12.dp)) {
+                    withTransform({
+                        scale(size.width / 10f, size.height / 16f, pivot = Offset.Zero)
+                    }) {
+                        drawPath(boltPath, contentColor)
+                    }
+                }
             }
         }
 
@@ -365,7 +388,7 @@ private fun RailActionButton(
 ) {
     Box(
         modifier = Modifier
-            .size(48.dp)
+            .size(44.dp)
             .clip(CircleShape)
             .background(
                 if (action.emphasized) contentColor.copy(alpha = 0.16f)

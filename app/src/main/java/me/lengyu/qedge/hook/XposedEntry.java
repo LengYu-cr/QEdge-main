@@ -223,17 +223,39 @@ public class XposedEntry implements IXposedHookLoadPackage, IXposedHookZygoteIni
     private void hookBaseApplicationOnCreate(final ClassLoader classLoader) {
         // XposedBridge.log("[QEdge] 时代马戏团牛逼");
 
-        try {
-            Method attach = classLoader
-                    .loadClass("com.tencent.common.app.QFixApplicationImplProxy")
-                    .getDeclaredMethod("attachBaseContext", Context.class);
-            attach.setAccessible(true);
-            addTemporaryHook(hookQFixAttach(attach, classLoader));
-            XposedBridge.log("[QEdge] QFix 代理 hook 安装成功");
-        } catch (Throwable e) {
-            XposedBridge.log("[QEdge] QFix 代理不可用，仅走 BaseApplicationImpl: " + e.getMessage());
+        // QQ：QFixApplicationImplProxy，TIM：QFixApplicationImpl（没有 Proxy 这一层），两个都尝试
+        boolean proxyHooked = false;
+        for (String proxyClass : new String[]{
+                "com.tencent.common.app.QFixApplicationImplProxy",
+                "com.tencent.common.app.QFixApplicationImpl"
+        }) {
+            try {
+                Method attach = classLoader
+                        .loadClass(proxyClass)
+                        .getDeclaredMethod("attachBaseContext", Context.class);
+                attach.setAccessible(true);
+                addTemporaryHook(hookQFixAttach(attach, classLoader));
+                proxyHooked = true;
+                XposedBridge.log("[QEdge] " + proxyClass + " hook 安装成功");
+            } catch (Throwable e) {
+                XposedBridge.log("[QEdge] " + proxyClass + " 不可用: " + e.getMessage());
+            }
         }
-        addTemporaryHook(hookApplicationOnCreate(classLoader));
+        // 两个具体实现类都没有时，再挂 QFixApplication 基类兜底（避免重复捕获 loader）
+        if (!proxyHooked) {
+            try {
+                Method attach = classLoader
+                        .loadClass("com.tencent.mobileqq.qfix.QFixApplication")
+                        .getDeclaredMethod("attachBaseContext", Context.class);
+                attach.setAccessible(true);
+                addTemporaryHook(hookQFixAttach(attach, classLoader));
+            } catch (Throwable e) {
+                XposedBridge.log("[QEdge] QFixApplication 不可用: " + e.getMessage());
+            }
+        }
+        for (XC_MethodHook.Unhook unhook : hookApplicationOnCreate(classLoader)) {
+            addTemporaryHook(unhook);
+        }
     }
 
     /** 临时 hook 统一登记：哪条路先命中，就由 unhookTemporaryHooks 把另一条卸掉 */
@@ -354,46 +376,65 @@ public class XposedEntry implements IXposedHookLoadPackage, IXposedHookZygoteIni
         //    补丁 loader 是 DelegateLastClassLoader，启动期正并发加载同一批类，会死锁（QQ 卡启动页）。
         // 所以这里只切换查找入口，不动 parent 链。
         ReflectUtils.setHostClassLoader(realClassLoader);
-        hookApplicationOnCreate(realClassLoader);
+        for (XC_MethodHook.Unhook unhook : hookApplicationOnCreate(realClassLoader)) {
+            addTemporaryHook(unhook);
+        }
     }
 
     /**
-     * 宿主启动入口：挂 BaseApplicationImpl.onCreate；没走 QFix 那条路时 ClassLoader 就是 lpparam.classLoader
+     * 宿主启动入口：
+     * QQ 走 BaseApplicationImpl.onCreate；
+     * TIM 4.1.0 的 Application 是 QFixApplicationImpl，继承自 QFixApplication（直接继承 Application），
+     * 不会再走 BaseApplicationImpl.onCreate，所以两个类都要挂。
      */
-    private XC_MethodHook.Unhook hookApplicationOnCreate(final ClassLoader classLoader) {
+    private List<XC_MethodHook.Unhook> hookApplicationOnCreate(final ClassLoader classLoader) {
+        List<XC_MethodHook.Unhook> unhooks = new ArrayList<>();
+        unhooks.add(hookOnCreate("com.tencent.common.app.BaseApplicationImpl", classLoader));
+        unhooks.add(hookOnCreate("com.tencent.mobileqq.qfix.QFixApplication", classLoader));
+        return unhooks;
+    }
+
+    private XC_MethodHook.Unhook hookOnCreate(final String className, final ClassLoader classLoader) {
         try {
-            XC_MethodHook.Unhook unhook = XposedHelpers.findAndHookMethod("com.tencent.common.app.BaseApplicationImpl", classLoader, "onCreate", new Object[]{new XC_MethodHook() {
+            XC_MethodHook.Unhook unhook = XposedHelpers.findAndHookMethod(className, classLoader, "onCreate", new Object[]{new XC_MethodHook() {
                 protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
-                    if (XposedEntry.initialized.compareAndSet(false, true)) {
-                        // 这条路先拿到初始化权，另一条路（QFix attachBaseContext）直接取消 hook
-                        unhookTemporaryHooks();
-                        try {
-                            Context hostContext = (Context) param.thisObject;
-                            HostInfo hostInfo = HostInfo.INSTANCE;
-                            HostInfo.init(hostContext);
-                            Parasitics.initForStubActivity(hostContext);
-                            
-                            boolean cacheValid = DexKitCache.initCache();
-                            // 必须先注册 Hook 项：DexKitCache.expectedKeys() 从 HookRegistry 收集任务，
-                            // 否则新加的 DexKitTask key 永远不会参与校验，缓存缺项也会被误判为完整。
-                            MainHook.registerHookItems();
-                            if (cacheValid && DexKitCache.validateAllTasks()) {
-                                MainHook.loadHook();
-                            } else {
-                                DexKitFinder.doFind();
-                            }
-                        } catch (Throwable e) {
-                            XposedBridge.log("[QEdge] 延迟初始化失败: " + e.getMessage());
-                            XposedBridge.log(e);
-                        }
+                    if (param.thisObject instanceof Context) {
+                        ensureInitialized((Context) param.thisObject);
                     }
                 }
             }});
-            XposedBridge.log("[QEdge] BaseApplicationImpl.onCreate hook 安装成功");
+            XposedBridge.log("[QEdge] " + className + ".onCreate hook 安装成功");
             return unhook;
         } catch (Throwable e) {
-            XposedBridge.log("[QEdge] Hook BaseApplicationImpl.onCreate 失败: " + e.getMessage());
+            XposedBridge.log("[QEdge] Hook " + className + ".onCreate 失败: " + e.getMessage());
             return null;
+        }
+    }
+
+    /** 真正的初始化，只执行一次 */
+    private void ensureInitialized(Context hostContext) {
+        if (!initialized.compareAndSet(false, true)) {
+            return;
+        }
+        // 拿到初始化权，另一条路的临时 hook 全部卸掉
+        unhookTemporaryHooks();
+        try {
+            HostInfo hostInfo = HostInfo.INSTANCE;
+            HostInfo.init(hostContext);
+            Parasitics.initForStubActivity(hostContext);
+
+            boolean cacheValid = DexKitCache.initCache();
+            // 必须先注册 Hook 项：DexKitCache.expectedKeys() 从 HookRegistry 收集任务，
+            // 否则新加的 DexKitTask key 永远不会参与校验，缓存缺项也会被误判为完整。
+            MainHook.registerHookItems();
+            if (cacheValid && DexKitCache.validateAllTasks()) {
+                MainHook.loadHook();
+            } else {
+                DexKitFinder.doFind();
+            }
+        } catch (Throwable e) {
+            XposedBridge.log("[QEdge] 延迟初始化失败: " + e.getMessage());
+            XposedBridge.log(e);
         }
     }
 

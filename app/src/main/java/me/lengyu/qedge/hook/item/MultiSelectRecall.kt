@@ -5,7 +5,7 @@ import android.os.Looper
 import de.robv.android.xposed.XC_MethodHook
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -74,7 +74,7 @@ object MultiSelectRecall : BaseSwitchHookItem() {
                 m.returnType == Void.TYPE &&
                 !Modifier.isStatic(m.modifiers)
             ) {
-                HookUtils.hookBefore(m) { param ->
+                m.hookBefore { param ->
                     if (!isEnabled()) return@hookBefore
                     onZHook(param)
                 }
@@ -120,7 +120,7 @@ object MultiSelectRecall : BaseSwitchHookItem() {
             return
         }
 
-        HookUtils.hookAfter(method) { param ->
+        method.hookAfter { param ->
             if (!isEnabled()) return@hookAfter
             onHookAfter(param)
         }

@@ -3,6 +3,8 @@ package me.lengyu.qedge.plugin.view
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -36,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -246,31 +249,92 @@ object ChatSettingLoader {
         Parasitics.ensureInitialized(hostActivity)
         runCatching { Parasitics.injectModuleResources(hostActivity.resources) }
 
-        val menuItems = mutableListOf<PluginMenuItem>()
+        // 冷雨Java 项只读内存配置，很快，可以同步算好
+        val baseItems = buildColdRainMenuItems(hostActivity)
 
-        for (plugin in PluginManager.plugins) {
-            runCatching {
-                if (plugin.isRunning()) {
-                    val items = plugin.getCompiler().getMenuItems()
-                    if (items.isNotEmpty()) {
-                        menuItems.add(PluginMenuItem.Header(plugin.name, plugin.id))
-                        for ((name, method) in items) {
-                            menuItems.add(
-                                PluginMenuItem.Action(
-                                    name,
-                                    plugin.id
-                                ) {
-                                    invokeMenuItem(plugin, method)
-                                }
-                            )
-                        }
-                    }
-                }
-            }.onFailure { e ->
-                LogUtils.e("ChatSettingLoader", "build plugin menu failed for ${plugin.name}: ${e.message}")
+        if (baseItems.isNotEmpty()) {
+            // 有基础项：弹窗立刻出来，脚本项后台算完插到最前面
+            val menuItems = mutableStateListOf<PluginMenuItem>()
+            menuItems.addAll(baseItems)
+            val loading = mutableStateOf(true)
+            val dialog = createMenuDialog(hostActivity, menuItems, loading)
+            try {
+                dialog.show()
+            } catch (e: Throwable) {
+                LogUtils.e("ChatSettingLoader", "showMenuDialog failed: ${e.message}")
+                Toasts.toast("打开菜单失败: ${e.message}")
+                return
             }
+            Thread {
+                val pluginItems = buildPluginMenuItems()
+                Handler(Looper.getMainLooper()).post {
+                    // 追加到末尾：已显示的冷雨Java项保持不动，避免后台结果插到顶部把内容顶上去
+                    if (pluginItems.isNotEmpty()) {
+                        menuItems.addAll(pluginItems)
+                    }
+                    loading.value = false
+                }
+            }.apply { isDaemon = true }.start()
+            return
         }
 
+        // 基础项为空：不弹空窗，等后台脚本菜单算完再决定
+        Thread {
+            val pluginItems = buildPluginMenuItems()
+            Handler(Looper.getMainLooper()).post {
+                if (pluginItems.isEmpty()) {
+                    // 确实没有可用菜单，直接进插件页
+                    startPluginActivity(hostActivity)
+                    return@post
+                }
+                if (hostActivity.isFinishing || hostActivity.isDestroyed) return@post
+                val menuItems = mutableStateListOf<PluginMenuItem>()
+                menuItems.addAll(pluginItems)
+                // 已经有结果，不需要加载中占位
+                val loading = mutableStateOf(false)
+                try {
+                    createMenuDialog(hostActivity, menuItems, loading).show()
+                } catch (e: Throwable) {
+                    LogUtils.e("ChatSettingLoader", "showMenuDialog failed: ${e.message}")
+                    Toasts.toast("打开菜单失败: ${e.message}")
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /** 统一的菜单弹窗构造：列表是快照态，后台补进来的项会触发重组 */
+    private fun createMenuDialog(
+        hostActivity: Activity,
+        menuItems: List<PluginMenuItem>,
+        loading: androidx.compose.runtime.State<Boolean>
+    ): QEdgeBottomDialog {
+        return QEdgeBottomDialog(hostActivity) { dismiss ->
+            PluginMenuContent(menuItems, loading.value, dismiss, {
+                openPluginPage(hostActivity, dismiss)
+            }) { pluginId ->
+                reloadPlugin(pluginId, dismiss)
+            }
+        }
+    }
+
+    /**
+     * 长按标题打开插件页：先关弹窗，等退出动画（200ms）跑完再启动模块页。
+     * 直接在弹窗还挂着的时候 startActivity，宿主会立刻 onPause，
+     * 弹窗窗口和模块页的启动叠在一起容易出问题。
+     */
+    private fun openPluginPage(hostActivity: Activity, dismiss: () -> Unit) {
+        dismiss()
+        Handler(Looper.getMainLooper()).postDelayed({
+            runCatching { startPluginActivity(hostActivity) }
+                .onFailure { e ->
+                    LogUtils.e("ChatSettingLoader", "open plugin page failed: ${e.message}")
+                }
+        }, 260L)
+    }
+
+    /** 冷雨Java 菜单项：只读内存配置，开销很小，可以同步构建 */
+    private fun buildColdRainMenuItems(hostActivity: Activity): List<PluginMenuItem> {
+        val items = mutableListOf<PluginMenuItem>()
         runCatching {
             val coldRain = ColdRainCore.getInstance()
             // 快捷点歌是弹窗功能，只受自己的开关控制，不受冷雨Java总开关影响
@@ -281,10 +345,10 @@ object ChatSettingLoader {
             val isGroup = contact.chatType == 2
             val effectiveKey = if (isGroup) contact.peerUin else "friend_global"
             if (coldRainReady || quickMusicEnabled) {
-                menuItems.add(PluginMenuItem.Header("冷雨Java", "cold_rain"))
+                items.add(PluginMenuItem.Header("冷雨Java", "cold_rain"))
             }
             if (coldRainReady) {
-                menuItems.add(
+                items.add(
                     PluginMenuItem.Action(
                         if (coldRain.isGroupMasterEnabled(effectiveKey)) "关机" else "开机",
                         "cold_rain"
@@ -298,7 +362,7 @@ object ChatSettingLoader {
                         Toasts.toast(if (enabled) (if (isGroup) "本群已关机" else "好友聊天已关机") else (if (isGroup) "本群已开机" else "好友聊天已开机"))
                     }
                 )
-                menuItems.add(
+                items.add(
                     PluginMenuItem.Action(
                         "开关设置",
                         "cold_rain"
@@ -312,7 +376,7 @@ object ChatSettingLoader {
                 )
             }
             if (quickMusicEnabled) {
-                menuItems.add(
+                items.add(
                     PluginMenuItem.Action(
                         "快捷QQ点歌",
                         "cold_rain"
@@ -328,44 +392,57 @@ object ChatSettingLoader {
         }.onFailure { e ->
             LogUtils.e("ChatSettingLoader", "build coldrain menu failed: ${e.message}")
         }
+        return items
+    }
 
-        if (menuItems.isEmpty()) {
-            startPluginActivity(hostActivity)
-            return
-        }
-
-        runCatching {
-            QEdgeBottomDialog(hostActivity) { dismiss ->
-                PluginMenuContent(menuItems, dismiss, {
-                    startPluginActivity(hostActivity)
-                    dismiss()
-                }) { pluginId ->
-                    val plugin = PluginManager.plugins.find { it.id == pluginId }
-                    if (plugin != null) {
-                        Toasts.toast("正在重载: ${plugin.name}...")
-                        dismiss()
-                        // 重载要重新求值整个脚本（解码/编译较慢），放后台，避免卡住聊天页
-                        Thread {
-                            var error: Throwable? = null
-                            try {
-                                PluginManager.stopPlugin(plugin)
-                                PluginManager.startPlugin(plugin)
-                            } catch (e: Throwable) {
-                                error = e
-                            }
-                            if (error == null) {
-                                Toasts.toast("${plugin.name} 重载成功")
-                            } else {
-                                Toasts.toast("重载失败: ${error.message}")
-                            }
-                        }.start()
+    /** 脚本菜单项：遍历插件取菜单，可能有脚本求值开销，必须在后台线程调用 */
+    private fun buildPluginMenuItems(): List<PluginMenuItem> {
+        val items = mutableListOf<PluginMenuItem>()
+        // plugins 是 CopyOnWriteArrayList，后台遍历安全；单个插件的菜单是普通 Map，读取失败就跳过它
+        for (plugin in PluginManager.plugins) {
+            runCatching {
+                if (plugin.isRunning()) {
+                    val menuItems = plugin.getCompiler().getMenuItems()
+                    if (menuItems.isNotEmpty()) {
+                        items.add(PluginMenuItem.Header(plugin.name, plugin.id))
+                        for ((name, method) in menuItems) {
+                            items.add(
+                                PluginMenuItem.Action(
+                                    name,
+                                    plugin.id
+                                ) {
+                                    invokeMenuItem(plugin, method)
+                                }
+                            )
+                        }
                     }
                 }
-            }.show()
-        }.onFailure { e ->
-            LogUtils.e("ChatSettingLoader", "showMenuDialog failed: ${e.message}")
-            Toasts.toast("打开菜单失败: ${e.message}")
+            }.onFailure { e ->
+                LogUtils.e("ChatSettingLoader", "build plugin menu failed for ${plugin.name}: ${e.message}")
+            }
         }
+        return items
+    }
+
+    /** 重载脚本：解码/编译较慢，放后台，避免卡住聊天页 */
+    private fun reloadPlugin(pluginId: String, dismiss: () -> Unit) {
+        val plugin = PluginManager.plugins.find { it.id == pluginId } ?: return
+        Toasts.toast("正在重载: ${plugin.name}...")
+        dismiss()
+        Thread {
+            var error: Throwable? = null
+            try {
+                PluginManager.stopPlugin(plugin)
+                PluginManager.startPlugin(plugin)
+            } catch (e: Throwable) {
+                error = e
+            }
+            if (error == null) {
+                Toasts.toast("${plugin.name} 重载成功")
+            } else {
+                Toasts.toast("重载失败: ${error.message}")
+            }
+        }.start()
     }
 
     private fun startPluginActivity(context: android.content.Context) {
@@ -497,6 +574,7 @@ object ChatSettingLoader {
 @Composable
 private fun PluginMenuContent(
     menuItems: List<ChatSettingLoader.PluginMenuItem>,
+    loading: Boolean,
     onDismiss: () -> Unit,
     onTitleLongClick: () -> Unit,
     onReloadPlugin: (String) -> Unit
@@ -513,7 +591,9 @@ private fun PluginMenuContent(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .combinedClickable(
-                    interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource(),
+                    interactionSource = remember {
+                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                    },
                     indication = null,
                     onLongClick = onTitleLongClick,
                     onClick = {}
@@ -541,7 +621,11 @@ private fun PluginMenuContent(
                     .fillMaxWidth()
                     .padding(vertical = 40.dp), Alignment.Center
             ) {
-                Text("暂无运行中的脚本菜单", fontSize = 14.sp, color = colors.textSecondary)
+                Text(
+                    if (loading) "正在加载脚本菜单…" else "暂无运行中的脚本菜单",
+                    fontSize = 14.sp,
+                    color = colors.textSecondary
+                )
             }
         } else {
             LazyColumn(

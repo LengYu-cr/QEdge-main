@@ -41,6 +41,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -70,6 +72,8 @@ import me.lengyu.qedge.common.ModuleScope
 import me.lengyu.qedge.ui.components.atoms.ActionButton
 import me.lengyu.qedge.ui.components.atoms.LocalCardPressSource
 import me.lengyu.qedge.ui.components.atoms.QEdgeCard
+import me.lengyu.qedge.ui.core.theme.AccentGreen
+import me.lengyu.qedge.ui.services.OnlinePluginSort
 import me.lengyu.qedge.ui.components.atoms.QEdgeSwitch
 import me.lengyu.qedge.ui.components.dialogs.ConfirmDialog
 import me.lengyu.qedge.ui.components.molecules.AnimatedListItem
@@ -126,7 +130,10 @@ internal fun JavaPluginsPage(
     onUploadClick: (PluginData) -> Unit,
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
-    onDownloadClick: (OnlinePluginItem) -> Unit
+    onDownloadClick: (OnlinePluginItem) -> Unit,
+    sortMode: OnlinePluginSort,
+    onSortChange: (OnlinePluginSort) -> Unit,
+    onAiSuggestionClick: (OnlinePluginItem) -> Unit
 ) {
     val colors = QEdgeTheme.colors
     var subTab by remember { mutableIntStateOf(0) }
@@ -185,6 +192,9 @@ internal fun JavaPluginsPage(
                     onSearchChange,
                     onRefresh,
                     onDownloadClick,
+                    sortMode,
+                    onSortChange,
+                    onAiSuggestionClick,
                 )
                 else -> EmptyStateView(message = "")
             }
@@ -401,11 +411,18 @@ internal fun OnlinePluginPage(
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onDownloadClick: (OnlinePluginItem) -> Unit,
+    sortMode: OnlinePluginSort,
+    onSortChange: (OnlinePluginSort) -> Unit,
+    onAiSuggestionClick: (OnlinePluginItem) -> Unit,
 ) {
     val colors = QEdgeTheme.colors
     val listState = rememberLazyListState()
     // 同本地列表：只有首屏项播入场动画，滚动后新入屏的项直接显示
     val animateEntry = rememberListEntryAnimation(listState)
+    // 列表按 key 记忆滚动位置，重排后原位置上的卡片已换人；切换排序或搜索词时回到顶部
+    LaunchedEffect(sortMode, searchQuery) {
+        listState.scrollToItem(0)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -434,6 +451,50 @@ internal fun OnlinePluginPage(
                             innerTextField()
                         }
                     )
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            // 排序：小按钮，点击后在按钮下方展开选项
+            var sortMenuExpanded by remember { mutableStateOf(false) }
+            androidx.compose.foundation.layout.Box {
+                QEdgeCard(
+                    modifier = Modifier.size(44.dp),
+                    animateContentSize = false,
+                    onClick = { sortMenuExpanded = true }
+                ) {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            sortMode.label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false },
+                    containerColor = colors.cardBackground
+                ) {
+                    OnlinePluginSort.values().forEach { mode ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    mode.label,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (mode == sortMode) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (mode == sortMode) AccentGreen else colors.textPrimary
+                                )
+                            },
+                            onClick = {
+                                sortMenuExpanded = false
+                                onSortChange(mode)
+                            }
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.width(12.dp))
@@ -469,7 +530,11 @@ internal fun OnlinePluginPage(
             ) {
                 itemsIndexed(plugins, key = { _, plugin -> plugin.id }) { index, plugin ->
                     AnimatedListItem(index, animate = animateEntry) {
-                        OnlinePluginCard(plugin = plugin, onDownload = { onDownloadClick(plugin) })
+                        OnlinePluginCard(
+                            plugin = plugin,
+                            onDownload = { onDownloadClick(plugin) },
+                            onAiSuggestionClick = { onAiSuggestionClick(plugin) }
+                        )
                     }
                 }
             }
@@ -478,9 +543,15 @@ internal fun OnlinePluginPage(
 }
 
 @Composable
-internal fun OnlinePluginCard(plugin: OnlinePluginItem, onDownload: () -> Unit) {
+internal fun OnlinePluginCard(
+    plugin: OnlinePluginItem,
+    onDownload: () -> Unit,
+    onAiSuggestionClick: () -> Unit
+) {
     val colors = QEdgeTheme.colors
     var isExpanded by remember { mutableStateOf(false) }
+    // 绿色 = AI 审核通过；红色 = AI 审核不通过但审核员宽容放行；无建议则不显示
+    val aiVerdict = remember(plugin.aiSuggestion) { parseAiVerdict(plugin.aiSuggestion) }
 
     QEdgeCard(modifier = Modifier.fillMaxWidth(), glass = true) {
         Column(modifier = Modifier.padding(Dimens.PaddingMedium)) {
@@ -501,6 +572,15 @@ internal fun OnlinePluginCard(plugin: OnlinePluginItem, onDownload: () -> Unit) 
                     plugin.downloadCount,
                     plugin.uploadTime
                 )
+                if (aiVerdict.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(Dimens.PaddingSmall))
+                    val (label, style) = when (aiVerdict) {
+                        "pass" -> "AI 审核通过" to me.lengyu.qedge.ui.components.atoms.ActionButtonStyle.Success
+                        "reject" -> "AI 审核未通过（审核员已放行）" to me.lengyu.qedge.ui.components.atoms.ActionButtonStyle.Danger
+                        else -> "AI 建议转人工" to me.lengyu.qedge.ui.components.atoms.ActionButtonStyle.Primary
+                    }
+                    ActionButton(label, onAiSuggestionClick, style = style)
+                }
                 Spacer(modifier = Modifier.height(Dimens.PaddingMedium))
                 OnlinePluginCardActions(onDownload)
             }
@@ -599,8 +679,27 @@ data class OnlinePluginItem(
     val uploadTime: String,
     val id: Int,
     val description: String = "",
-    val type: String = "java"
+    val type: String = "java",
+    val aiSuggestion: String = "",
+    val pinyinFull: String = "",
+    val pinyinInitials: String = ""
 )
+
+/** 解析后台 ai_suggestion 的「【审核结论】X」，返回 pass / reject / manual，无建议返回空串 */
+internal fun parseAiVerdict(suggestion: String): String {
+    val verdict = Regex("【审核结论】\\s*(.+)").find(suggestion)?.groupValues?.get(1) ?: return ""
+    return when {
+        verdict.contains("通过") -> "pass"
+        verdict.contains("拒绝") -> "reject"
+        else -> "manual"
+    }
+}
+
+/** 解析「【审核理由】」后的文本；没有该标记时整段原样返回 */
+internal fun parseAiReason(suggestion: String): String {
+    return Regex("【审核理由】\\s*([\\s\\S]*)").find(suggestion)?.groupValues?.get(1)?.trim()
+        ?: suggestion.trim()
+}
 
 @Composable
 internal fun LocalPluginCard(

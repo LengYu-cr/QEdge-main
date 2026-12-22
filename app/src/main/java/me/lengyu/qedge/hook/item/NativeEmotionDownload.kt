@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseApiHookItem
 import me.lengyu.qedge.hook.base.Listener
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -81,7 +81,7 @@ object NativeEmotionDownload : BaseApiHookItem<Listener>(), DexKitTask {
             return
         }
 
-        HookUtils.hookAfter(picDownloadMethod) { param ->
+        picDownloadMethod.hookAfter { param ->
             if (!isEnabled()) return@hookAfter
             // 只把判定结果拉成 true，保留原方法自身的副作用
             if (param.result != true) param.result = true

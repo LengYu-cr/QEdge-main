@@ -142,10 +142,15 @@ private val hookItemClassNames: List<String> = listOf(
     "me.lengyu.qedge.hook.item.BypassProfileBan",
     "me.lengyu.qedge.hook.item.CopyArkMessage",
     "me.lengyu.qedge.hook.item.DisableAIAvatar",
+    "me.lengyu.qedge.hook.item.DisableQmate",
+    "me.lengyu.qedge.hook.item.DisableQBao",
     "me.lengyu.qedge.hook.item.DisableSecCheck",
     "me.lengyu.qedge.hook.item.DisableWebSecurityCheck",
     "me.lengyu.qedge.hook.item.DownloadEmotion",
     "me.lengyu.qedge.hook.item.EmotionAiTag",
+    "me.lengyu.qedge.hook.item.FavAudioExport",
+    "me.lengyu.qedge.hook.item.FavAudioSend",
+    "me.lengyu.qedge.hook.item.FavUnlockPreview",
     "me.lengyu.qedge.hook.item.FlashPicBypass",
     "me.lengyu.qedge.hook.item.ForceFullScreenBtnShow",
     "me.lengyu.qedge.hook.item.ForceInputNoLimit",
@@ -161,6 +166,7 @@ private val hookItemClassNames: List<String> = listOf(
     "me.lengyu.qedge.hook.item.PreventRecall",
     "me.lengyu.qedge.hook.item.QLogRedirect",
     "me.lengyu.qedge.hook.item.QZoneLikeTool",
+    "me.lengyu.qedge.hook.item.QzoneFeedAdBlock",
     "me.lengyu.qedge.hook.item.RemoveAds",
     "me.lengyu.qedge.hook.item.RemoveLinkInfo",
     "me.lengyu.qedge.hook.item.RemoveQrCodeCheck",
@@ -169,6 +175,7 @@ private val hookItemClassNames: List<String> = listOf(
     "me.lengyu.qedge.hook.item.SkipScanWaitTime",
     "me.lengyu.qedge.hook.item.SplitScreenScan",
     "me.lengyu.qedge.hook.item.TimArkCardBypass",
+    "me.lengyu.qedge.hook.item.TimMineFunctionHide",
     "me.lengyu.qedge.hook.item.TransparentAvatar",
     "me.lengyu.qedge.hook.item.VideoToBubble",
     "me.lengyu.qedge.hook.item.VoiceSpeed",
@@ -404,6 +411,9 @@ internal fun CardHeader(
     }
 }
 
+/** 任务待完成状态色（主题里没有橙色，单独取一个高对比橙） */
+private val TASK_PENDING_ORANGE = Color(0xFFFF9F0A)
+
 /** 开关设置行：文案取自 HomeRowText 注解，title 为常量 key，subtitle 传入时覆盖注解里的静态文案 */
 @Composable
 internal fun SettingSwitchItem(
@@ -413,7 +423,12 @@ internal fun SettingSwitchItem(
     onCheckedChange: (Boolean) -> Unit,
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
-    unsupportedText: String? = null
+    unsupportedText: String? = null,
+    /** 任务完成状态：true 已完成（绿色）、false 待完成（橙色）、null 不显示 */
+    status: Boolean? = null,
+    /** 开关左侧的小文本按钮（如「选择」），点击触发 onActionClick，不影响开关本身 */
+    actionText: String? = null,
+    onActionClick: (() -> Unit)? = null
 ) {
     val colors = QEdgeTheme.colors
     val rowTitle = homeRowTitle(title)
@@ -459,6 +474,38 @@ internal fun SettingSwitchItem(
                 rowSubtitle,
                 fontSize = 12.sp,
                 color = if (enabled) colors.textSecondary else colors.textSecondary.copy(alpha = 0.5f)
+            )
+        }
+        // 任务完成状态：绿色已完成 / 橙色待完成，放在开关左侧
+        if (status != null) {
+            val tone = if (status) colors.accentGreen else TASK_PENDING_ORANGE
+            Text(
+                text = if (status) "已完成" else "待完成",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = tone,
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .background(tone.copy(alpha = 0.12f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        if (actionText != null && onActionClick != null) {
+            Text(
+                text = actionText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.textSecondary,
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = enabled,
+                        onClick = onActionClick
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             )
         }
         QEdgeSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)

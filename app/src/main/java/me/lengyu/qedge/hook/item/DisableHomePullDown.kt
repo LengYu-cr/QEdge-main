@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -93,7 +93,7 @@ object DisableHomePullDown : BaseSwitchHookItem() {
             LogUtils.e(TAG, "TwoLevelHeader.onMoving 未找到")
             return
         }
-        HookUtils.hookBefore(onMoving) { param ->
+        onMoving.hookBefore { param ->
             if (!enabled) return@hookBefore
             val args = param.args ?: return@hookBefore
             val percent = args.getOrNull(1) as? Float ?: return@hookBefore
@@ -117,7 +117,7 @@ object DisableHomePullDown : BaseSwitchHookItem() {
             LogUtils.e(TAG, "onHeaderShowProgress 未找到")
             return
         }
-        HookUtils.hookBefore(showProgress) { param ->
+        showProgress.hookBefore { param ->
             if (!enabled) return@hookBefore
             param.args?.set(0, 0f)
         }

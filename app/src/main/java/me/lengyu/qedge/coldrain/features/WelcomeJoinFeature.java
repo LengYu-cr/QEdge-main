@@ -34,12 +34,16 @@ public class WelcomeJoinFeature implements ColdRainFeature {
         String groupUin = msgData.peerUin;
         
         if (text.equals("提示系统")) {
+            boolean joinMaster = core.isFeatureEnabled("feature_welcome_join");
+            boolean quitMaster = core.isFeatureEnabled("feature_welcome_quit");
             boolean joinEnabled = core.isGroupFeatureEnabled("feature_welcome_join", groupUin);
             boolean quitEnabled = core.isGroupFeatureEnabled("feature_welcome_quit", groupUin);
             StringBuilder sb = new StringBuilder();
             sb.append("提示系统:\n");
-            sb.append("进群欢迎(状态:").append(joinEnabled ? "开" : "关").append(")\n");
-            sb.append("退群提示(状态:").append(quitEnabled ? "开" : "关").append(")\n\n");
+            sb.append("进群欢迎(状态:").append(joinEnabled ? "开" : "关")
+              .append(joinMaster ? "" : "，页面总开关已关").append(")\n");
+            sb.append("退群提示(状态:").append(quitEnabled ? "开" : "关")
+              .append(quitMaster ? "" : "，页面总开关已关").append(")\n\n");
             sb.append("发送【进群欢迎】设置进群欢迎\n");
             sb.append("发送【退群提示】设置退群提示");
             core.reply(msgData, sb.toString());
@@ -47,11 +51,13 @@ public class WelcomeJoinFeature implements ColdRainFeature {
         }
         
         if (text.equals("进群欢迎")) {
+            boolean master = core.isFeatureEnabled("feature_welcome_join");
             boolean enabled = core.isGroupFeatureEnabled("feature_welcome_join", groupUin);
             String msg = getWelcomeMsg(core, groupUin);
             StringBuilder sb = new StringBuilder();
             sb.append("进群欢迎设置：\n");
             sb.append("状态：").append(enabled ? "开启" : "关闭").append("\n");
+            if (!master) sb.append("页面总开关：关闭（开启后本群设置才会生效）\n");
             sb.append("欢迎语：").append(msg).append("\n\n");
             sb.append("发送【开启进群欢迎/关闭进群欢迎】开启或关闭\n");
             sb.append("发送【设置进群欢迎 内容】设置欢迎语\n");

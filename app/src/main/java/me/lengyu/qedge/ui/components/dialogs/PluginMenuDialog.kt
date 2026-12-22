@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.lengyu.qedge.R
+import me.lengyu.qedge.ui.core.adaptive.dialogWidth
 import me.lengyu.qedge.ui.core.compatibility.XposedComposeDialog
 import me.lengyu.qedge.ui.core.theme.AccentBlue
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
@@ -108,7 +109,7 @@ private fun PluginMenuContent(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(0.88f)
+                        .dialogWidth(0.88f)
                         .glassDialogSurface(RoundedCornerShape(24.dp))
                         .padding(vertical = 20.dp)
                         .verticalScroll(rememberScrollState())

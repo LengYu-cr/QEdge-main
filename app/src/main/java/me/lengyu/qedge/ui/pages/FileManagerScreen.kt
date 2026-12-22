@@ -70,6 +70,108 @@ import me.lengyu.qedge.ui.pages.file.ImagePreviewDialog
 import me.lengyu.qedge.ui.pages.file.TextEditorScreen
 import me.lengyu.qedge.ui.pages.file.formatPath
 import java.io.File
+import java.util.zip.ZipFile
+
+// 首页「恢复备份」选好 zip 后切到本页，由 FileManagerScreen 认领并弹出恢复确认
+object FileManagerRestoreBridge {
+    var pendingRestore: File? = null
+}
+
+/**
+ * 调用系统文件选择器选备份 zip：优先走系统文件管理器（com.android.fileexplorer，
+ * ACTION_OPEN_DOCUMENT 带初始目录 Documents/QQ），拿不到结果时由 SettingActivity
+ * 的 onActivityResult / 窗口焦点兜底处理。
+ */
+fun openSystemFileExplorerForRestore(context: android.content.Context, dir: File): Boolean {
+    val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+    intent.addCategory(android.content.Intent.CATEGORY_OPENABLE)
+    intent.type = "*/*"
+    // 直接定位到 Documents/QQ，避免默认停在「最近」
+    runCatching {
+        val uri = android.provider.DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            "primary:${android.os.Environment.DIRECTORY_DOCUMENTS}/QQ"
+        )
+        intent.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, uri)
+    }
+    if (context !is android.app.Activity) return false
+    return try {
+        context.startActivityForResult(intent, REQUEST_RESTORE_ZIP)
+        true
+    } catch (e: Exception) {
+        LogUtils.e("FileManagerScreen", "open document picker failed: " + e.message)
+        false
+    }
+}
+
+const val REQUEST_RESTORE_ZIP = 0x5151
+
+// 通用：注册一个系统文件选择器（ACTION_OPEN_DOCUMENT 单选），mime 传 "image/*" 或通配
+@Composable
+fun rememberSystemFilePicker(mime: String = "*/*", onPicked: (android.net.Uri) -> Unit): () -> Unit {
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            result.data?.data?.let(onPicked)
+        }
+    }
+    return remember(launcher, mime, onPicked) {
+        {
+            val req = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+            req.addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            req.type = mime
+            try {
+                launcher.launch(req)
+            } catch (e: Exception) {
+                LogUtils.e("FileManagerScreen", "open document picker failed: " + e.message)
+            }
+        }
+    }
+}
+
+/** 恢复备份：覆盖写回模块数据目录，返回恢复成功的文件数。 */
+fun restoreModuleBackup(zipFile: File): Int {
+    val dest = File(QQCurrentEnv.getHostPath() + "QEdge/")
+    if (!dest.exists() && !dest.mkdirs()) throw IllegalStateException("创建模块数据目录失败")
+    val root = "QEdge/"
+    val destPath = dest.canonicalPath
+    var restored = 0
+    try {
+        ZipFile(zipFile).use { zf ->
+            val entries = zf.entries()
+            var rooted = false
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                var name = entry.name.replace('\\', '/')
+                if (name.startsWith("./")) name = name.substring(2)
+                if (!name.startsWith(root)) continue
+                rooted = true
+                // 剥离根目录：zip 内 QEdge/xxx -> 数据目录 xxx
+                val rel = name.substring(root.length).trimEnd('/')
+                if (rel.isEmpty() || entry.isDirectory) continue
+                val target = File(dest, rel)
+                // 防 Zip Slip：解出的文件必须落在数据目录内
+                val targetPath = target.canonicalPath
+                if (targetPath != destPath && !targetPath.startsWith(destPath + File.separator)) {
+                    throw IllegalArgumentException("备份包含非法路径：$rel")
+                }
+                val parent = target.parentFile
+                if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                    throw java.io.IOException("创建目录失败：" + parent.absolutePath)
+                }
+                zf.getInputStream(entry).use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
+                restored++
+            }
+            if (!rooted) throw IllegalStateException("不是 QEdge 的备份文件")
+        }
+    } catch (e: java.util.zip.ZipException) {
+        throw IllegalStateException("不是有效的 zip 文件", e)
+    }
+    return restored
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -77,11 +179,18 @@ fun FileManagerScreen(
     isDarkTheme: Boolean,
     onThemeToggle: () -> Unit,
     onBackClick: () -> Unit,
+    resumePath: String? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = QEdgeTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
     val defaultPath = QQCurrentEnv.getHostPath()
+
+    // 首页「恢复备份」通过小米文件管理器选定 zip 后：弹出恢复确认
+    var restoreConfirmFile by remember {
+        mutableStateOf(FileManagerRestoreBridge.pendingRestore.also { FileManagerRestoreBridge.pendingRestore = null })
+    }
+    var restoringBackup by remember { mutableStateOf(false) }
 
     // 首页路径左右各自独立，互不影响
     var leftPath by remember { mutableStateOf(FileManagerUtils.getHomePath("left", defaultPath)) }
@@ -154,6 +263,57 @@ fun FileManagerScreen(
             currentPage = FileManagerPage.BROWSER
         } else {
             onBackClick()
+        }
+    }
+
+    // 恢复确认弹窗：确认后把 zip 覆盖写回模块数据目录（不删除原有文件）
+    restoreConfirmFile?.let { zipFile ->
+        GlassDialog(onDismissRequest = { if (!restoringBackup) restoreConfirmFile = null }) {
+            Column(
+                modifier = Modifier
+                    .glassDialogSurface(RoundedCornerShape(16.dp))
+                    .padding(24.dp)
+            ) {
+                Text("恢复备份", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    if (restoringBackup) "正在恢复备份，请稍候…"
+                    else "将把「${zipFile.name}」覆盖写回模块数据目录，同名文件会被替换，其他文件保留。恢复后请重启 QQ 生效。",
+                    fontSize = 14.sp,
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    androidx.compose.material3.TextButton(
+                        onClick = { if (!restoringBackup) restoreConfirmFile = null },
+                        enabled = !restoringBackup
+                    ) {
+                        Text("取消", color = colors.textSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    androidx.compose.material3.TextButton(
+                        enabled = !restoringBackup,
+                        onClick = {
+                            if (restoringBackup) return@TextButton
+                            restoringBackup = true
+                            Thread {
+                                val result = runCatching {
+                                    "恢复成功，共 ${restoreModuleBackup(zipFile)} 个文件，重启QQ生效"
+                                }.getOrElse { "恢复失败：" + (it.message ?: "未知错误") }
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    restoringBackup = false
+                                    restoreConfirmFile = null
+                                    Toasts.toast(result)
+                                    // 恢复完成回首页，便于直接重启生效
+                                    onBackClick()
+                                }
+                            }.start()
+                        }
+                    ) {
+                        Text("恢复", color = colors.accentRed)
+                    }
+                }
+            }
         }
     }
 

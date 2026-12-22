@@ -5,11 +5,13 @@ import de.robv.android.xposed.XC_MethodReplacement;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
+import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.Member;
+import java.util.Set;
 
 /**
  * @Author 冷雨
- * @Description XposedHook工具类
+ * @Description XposedHook工具类（唯一的底层实现，Kotlin 侧的 HookExtensions 只是语法糖）
  */
 public class HookUtils {
 
@@ -27,8 +29,8 @@ public class HookUtils {
         void onHook(XC_MethodHook.MethodHookParam param);
     }
 
-    public static void hookAfter(Member member, HookCallback callback) {
-        XposedBridge.hookMethod(member, new XC_MethodHook() {
+    public static XC_MethodHook.Unhook hookAfter(Member member, HookCallback callback) {
+        return XposedBridge.hookMethod(member, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                 callback.onHook(param);
@@ -36,8 +38,8 @@ public class HookUtils {
         });
     }
 
-    public static void hookBefore(Member member, HookCallback callback) {
-        XposedBridge.hookMethod(member, new XC_MethodHook() {
+    public static XC_MethodHook.Unhook hookBefore(Member member, HookCallback callback) {
+        return XposedBridge.hookMethod(member, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                 callback.onHook(param);
@@ -51,8 +53,8 @@ public class HookUtils {
     public interface ReplaceCallback {
         Object replaceHookedMethod(XC_MethodHook.MethodHookParam param) throws Throwable;
     }
-    public static void hookReplace(Member member, ReplaceCallback callback) {
-        XposedBridge.hookMethod(member, new XC_MethodReplacement() {
+    public static XC_MethodHook.Unhook hookReplace(Member member, ReplaceCallback callback) {
+        return XposedBridge.hookMethod(member, new XC_MethodReplacement() {
             @Override
             protected Object replaceHookedMethod(MethodHookParam param) throws Throwable {
                 return callback.replaceHookedMethod(param);
@@ -65,13 +67,21 @@ public class HookUtils {
      * 对应 Kotlin HookExtensions.kt 的 invokeOriginal 扩展
      */
     public static Object invokeOriginalMethod(XC_MethodHook.MethodHookParam param) throws Throwable {
+        // 部分框架(如 FPA)的原方法直呼最终走反射 Method.invoke，私有成员未放开访问权限时会抛
+        // IllegalAccessException(例：QLog.addLogItem 为 private static)；这里统一放开后再调用。
+        if (param.method instanceof AccessibleObject) {
+            try {
+                ((AccessibleObject) param.method).setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+        }
         return XposedBridge.invokeOriginalMethod(param.method, param.thisObject, param.args);
     }
 
     /**
      * 按类名+方法名+参数类型 hook（支持 before/after），对应 XposedHelpers.findAndHookMethod
      */
-    public static void hookClassMethod(Class<?> clazz, String methodName, Class<?>[] paramTypes, HookCallback beforeCallback, HookCallback afterCallback) {
+    public static XC_MethodHook.Unhook hookClassMethod(Class<?> clazz, String methodName, Class<?>[] paramTypes, HookCallback beforeCallback, HookCallback afterCallback) {
         XC_MethodHook hook = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
@@ -86,22 +96,22 @@ public class HookUtils {
             Object[] args = new Object[paramTypes.length + 1];
             System.arraycopy(paramTypes, 0, args, 0, paramTypes.length);
             args[paramTypes.length] = hook;
-            XposedHelpers.findAndHookMethod(clazz, methodName, args);
+            return XposedHelpers.findAndHookMethod(clazz, methodName, args);
         } else {
-            XposedHelpers.findAndHookMethod(clazz, methodName, hook);
+            return XposedHelpers.findAndHookMethod(clazz, methodName, hook);
         }
     }
 
-    public static void hookAllMethods(Class<?> clazz, String methodName, HookCallback afterCallback) {
-        hookAllMethods(clazz, methodName, null, afterCallback);
+    public static Set<XC_MethodHook.Unhook> hookAllMethods(Class<?> clazz, String methodName, HookCallback afterCallback) {
+        return hookAllMethods(clazz, methodName, null, afterCallback);
     }
 
     /**
      * hook 指定类中同名方法的全部重载（对应 XposedBridge.hookAllMethods）。
      * 注意：不是 XposedHelpers.findAndHookMethod，那个只按参数类型匹配单个方法。
      */
-    public static void hookAllMethods(Class<?> clazz, String methodName, HookCallback beforeCallback, HookCallback afterCallback) {
-        XposedBridge.hookAllMethods(clazz, methodName, new XC_MethodHook() {
+    public static Set<XC_MethodHook.Unhook> hookAllMethods(Class<?> clazz, String methodName, HookCallback beforeCallback, HookCallback afterCallback) {
+        return XposedBridge.hookAllMethods(clazz, methodName, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                 if (beforeCallback != null) {
@@ -121,8 +131,8 @@ public class HookUtils {
     /**
      * hook 指定类的全部构造方法（对应 XposedBridge.hookAllConstructors）
      */
-    public static void hookAllConstructors(Class<?> clazz, HookCallback beforeCallback, HookCallback afterCallback) {
-        XposedBridge.hookAllConstructors(clazz, new XC_MethodHook() {
+    public static Set<XC_MethodHook.Unhook> hookAllConstructors(Class<?> clazz, HookCallback beforeCallback, HookCallback afterCallback) {
+        return XposedBridge.hookAllConstructors(clazz, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                 if (beforeCallback != null) {

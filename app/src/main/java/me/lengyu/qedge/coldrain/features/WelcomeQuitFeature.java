@@ -31,11 +31,13 @@ public class WelcomeQuitFeature implements ColdRainFeature {
         String text = msgData.msg.trim();
         String groupUin = msgData.peerUin;
         if (text.equals("退群提示")) {
+            boolean master = core.isFeatureEnabled("feature_welcome_quit");
             boolean enabled = core.isGroupFeatureEnabled("feature_welcome_quit", groupUin);
             String msg = getQuitMsg(core, groupUin);
             StringBuilder sb = new StringBuilder();
             sb.append("退群提示设置：\n");
             sb.append("状态：").append(enabled ? "开启" : "关闭").append("\n");
+            if (!master) sb.append("页面总开关：关闭（开启后本群设置才会生效）\n");
             sb.append("提示语：").append(msg).append("\n\n");
             sb.append("发送【开启退群提示/关闭退群提示】开启或关闭\n");
             sb.append("发送【设置退群提示 内容】设置提示语\n");

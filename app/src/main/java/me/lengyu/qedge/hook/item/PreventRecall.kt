@@ -5,12 +5,13 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -40,6 +41,11 @@ class PreventRecall : BaseSwitchHookItem() {
         // View.setTag(int,Object) 要求 key 的最高字节 >= 2，原来的 0x298382 会抛
         // IllegalArgumentException；用 0x02 段避免和真实资源 id 撞号
         private const val RECALL_PROMPT_VIEW_ID = 0x02298382
+        // 记录消息根视图所属的 VB，撤回推送到达时据此直接给可见消息打标签
+        private const val VB_OWNER_ID = 0x02298383
+        // MsgRecord.msgType：私聊 / 群聊的灰色系统提示
+        private const val MSG_TYPE_C2C_TIP = 528
+        private const val MSG_TYPE_GROUP_TIP = 732
         private const val AIO_MSG_ITEM_CLASS = "com.tencent.mobileqq.aio.msg.AIOMsgItem"
 
         /** 按 VB 的 Class 缓存 AIOMsgItem 字段（视图复用同一 Class，命中后 O(1)） */
@@ -69,6 +75,12 @@ class PreventRecall : BaseSwitchHookItem() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var currentAIOAdapter: WeakReference<Any>? = null
+
+    /** 当前会话的消息列表（QQ 的 AIORecycleView） */
+    private var currentAIOList: WeakReference<ViewGroup>? = null
+
+    /** 最近一次绑定的消息根视图，用于定位当前会话的消息列表 */
+    private var lastAioRoot: WeakReference<View>? = null
     private val recallExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "PreventRecall").apply { isDaemon = true }
     }
@@ -93,8 +105,7 @@ class PreventRecall : BaseSwitchHookItem() {
                 hostCL
             )
 
-            HookUtils.hookClassMethod(
-                sessionClass, "onMsfPush",
+            sessionClass.hookClassMethod("onMsfPush",
                 arrayOf(String::class.java, ByteArray::class.java, pushExtraInfoClass),
                 { param ->
                     val cmd = param.args[0] as? String ?: return@hookClassMethod
@@ -134,18 +145,12 @@ class PreventRecall : BaseSwitchHookItem() {
      */
     private fun handleInfoSyncPush(buffer: ByteArray, param: XC_MethodHook.MethodHookParam) {
         val newBuffer = try {
-            val syncInfoBodyStart = findSyncInfoBody(buffer) ?: return
-            val syncInfoBodyEnd = findFieldEnd(buffer, syncInfoBodyStart) ?: return
-            val tagKey = readVarInt(buffer, syncInfoBodyStart) ?: return
-            val payloadStart = skipVarInt(buffer, tagKey.nextIndex) ?: return
-            val payloadBytes = buffer.copyOfRange(payloadStart, syncInfoBodyEnd)
+            val (outer, inner) = findSyncContainers(buffer) ?: return
+            val payloadBytes = buffer.copyOfRange(inner.payloadStart, inner.payloadEnd)
             val newPayload = rewriteSyncInfoBody(payloadBytes) ?: return
-            val output = ByteArrayOutputStream(buffer.size + newPayload.size - payloadBytes.size)
-            output.write(buffer, 0, payloadStart)
-            writeVarInt(output, newPayload.size)
-            output.write(newPayload)
-            output.write(buffer, syncInfoBodyEnd, buffer.size - syncInfoBodyEnd)
-            output.toByteArray()
+            // 由内向外重算 syncRecallContent 的长度
+            val newOuter = spliceField(buffer, outer.payloadStart, inner.tagStart, inner.payloadEnd, newPayload)
+            spliceField(buffer, 0, outer.tagStart, outer.payloadEnd, newOuter)
         } catch (e: Exception) {
             LogUtils.e(TAG, "handleInfoSyncPush error: ${e.message}")
             null
@@ -201,6 +206,7 @@ class PreventRecall : BaseSwitchHookItem() {
             index = fieldEnd
         }
 
+        // if (changed) LogUtils.d(TAG, "InfoSync recall entry removed: ${bytes.size} -> ${output.size()} bytes")
         return if (changed) output.toByteArray() else null
     }
 
@@ -213,6 +219,7 @@ class PreventRecall : BaseSwitchHookItem() {
         var index = 0
         var msgType = 0
         var msgSubType = 0
+        var subSeqField3 = 0
 
         while (index < bytes.size) {
             val key = readVarInt(bytes, index) ?: break
@@ -236,9 +243,10 @@ class PreventRecall : BaseSwitchHookItem() {
                     if (fieldNumber == 2) {
                         // messageContentInfo 嵌套消息
                         val subBytes = bytes.copyOfRange(subStart, subEnd)
-                        val (t, s) = parseMsgTypeAndSubType(subBytes)
+                        val (t, s2, s3) = parseMsgTypeAndSubType(subBytes)
                         msgType = t
-                        msgSubType = s
+                        msgSubType = s2
+                        subSeqField3 = s3
                     }
                 }
                 else -> {
@@ -252,15 +260,16 @@ class PreventRecall : BaseSwitchHookItem() {
             }
         }
 
-        return (msgType == 528 && msgSubType == 138) || (msgType == 732 && msgSubType == 17)
+        return isRecallType(msgType, msgSubType, subSeqField3)
     }
 
     /**
      * 从 messageContentInfo 子消息中解析 msgType 和 msgSubType
      */
-    private fun parseMsgTypeAndSubType(bytes: ByteArray): Pair<Int, Int> {
+    private fun parseMsgTypeAndSubType(bytes: ByteArray): Triple<Int, Int, Int> {
         var msgType = 0
         var msgSubType = 0
+        var subSeq = 0
         var index = 0
 
         while (index < bytes.size) {
@@ -276,6 +285,7 @@ class PreventRecall : BaseSwitchHookItem() {
                     when (fieldNumber) {
                         1 -> msgType = value.value
                         2 -> msgSubType = value.value
+                        3 -> subSeq = value.value
                     }
                 }
                 wireType == 2 -> {
@@ -293,18 +303,28 @@ class PreventRecall : BaseSwitchHookItem() {
             }
         }
 
-        return Pair(msgType, msgSubType)
+        return Triple(msgType, msgSubType, subSeq)
     }
 
     /**
-     * 在 buffer 中定位 syncInfoBody 字段的起始位置
-     * 结构：InfoSyncPush(1: syncRecallContent(1: syncInfoBody))
-     * 返回 syncInfoBody 的 tag 位置
+     * 撤回推送的判定：msgType + 子类型。
+     * 子类型可能在 field 2（msgSubType）也可能在 field 3（subSeq），两个都认
      */
-    private fun findSyncInfoBody(buffer: ByteArray): Int? {
+    private fun isRecallType(msgType: Int, subTypeField2: Int, subTypeField3: Int): Boolean {
+        if (msgType == 528) return subTypeField2 == 138 || subTypeField3 == 138
+        if (msgType == 732) return subTypeField2 == 17 || subTypeField3 == 17
+        return false
+    }
+
+    /**
+     * 在 buffer 中定位两层容器：InfoSyncPush(1: syncRecallContent(1: syncInfoBody))
+     * 返回 (syncRecallContent, syncInfoBody) 各自的 tag / payload 范围
+     */
+    private fun findSyncContainers(buffer: ByteArray): Pair<FieldRange, FieldRange>? {
         var index = 0
         // 跳过 InfoSyncPush.syncRecallContent (field 1, wire type 2)
         while (index < buffer.size) {
+            val outerTagStart = index
             val key = readVarInt(buffer, index) ?: return null
             val fn = key.value ushr 3
             val wt = key.value and 0x07
@@ -313,13 +333,16 @@ class PreventRecall : BaseSwitchHookItem() {
             if (fn == 1 && wt == 2) {
                 // 进入 syncRecallContent
                 val length = readVarInt(buffer, index) ?: return null
-                index = length.nextIndex
+                val outer = FieldRange(outerTagStart, length.nextIndex, length.nextIndex + length.value)
                 // 在 syncRecallContent 内找 syncInfoBody (field 1, wire type 2)
-                val subKey = readVarInt(buffer, index) ?: return null
+                val innerTagStart = length.nextIndex
+                val subKey = readVarInt(buffer, innerTagStart) ?: return null
                 val subFn = subKey.value ushr 3
                 val subWt = subKey.value and 0x07
                 if (subFn == 1 && subWt == 2) {
-                    return index // 返回 tag 的起始位置（readVarInt 调用前的 index）
+                    val subLength = readVarInt(buffer, subKey.nextIndex) ?: return null
+                    val inner = FieldRange(innerTagStart, subLength.nextIndex, subLength.nextIndex + subLength.value)
+                    return outer to inner
                 }
                 return null
             }
@@ -339,6 +362,9 @@ class PreventRecall : BaseSwitchHookItem() {
         }
         return null
     }
+
+    /** 一个 length-delimited 字段的绝对位置：tag 起点、payload 起止 */
+    private data class FieldRange(val tagStart: Int, val payloadStart: Int, val payloadEnd: Int)
 
     /**
      * 找到字段的结束位置（跳过整个字段包括其 payload）
@@ -387,14 +413,14 @@ class PreventRecall : BaseSwitchHookItem() {
         if (result.recallMeta != null) {
             recallMetaMap[result.recallMeta.key] = result.recallMeta
             mainHandler.postDelayed({
-                if (currentAIOAdapter?.get() == null) {
-                    // adapter 未缓存，等待视图绑定后再刷新
+                if (currentAIOList?.get() == null) {
+                    // 消息列表还没定位到，等待视图绑定后再刷新
                     recallExecutor.execute {
                         try { Thread.sleep(150) } catch (_: Exception) {}
-                        mainHandler.post { triggerAIORefresh() }
+                        mainHandler.post { refreshVisibleRecallLabels() }
                     }
                 } else {
-                    triggerAIORefresh()
+                    refreshVisibleRecallLabels()
                 }
             }, 200)
         }
@@ -406,14 +432,23 @@ class PreventRecall : BaseSwitchHookItem() {
      */
     private fun rewriteMsgPush(buffer: ByteArray): RewriteResult? {
         var index = 0
+        // 三层 length-delimited 容器的位置，改写后要由内向外重算长度
+        var qqTagStart = -1
+        var qqPayloadStart = -1
+        var qqPayloadEnd = -1
+        var bodyTagStart = -1
+        var bodyPayloadStart = -1
+        var bodyPayloadEnd = -1
+        var opTagStart = -1
+        var opPayloadStart = -1
+        var opPayloadEnd = -1
         var msgType = 0
-        var subSeq = 0
-        var operationInfoFieldStart = -1
-        var operationInfoPayloadStart = -1
-        var operationInfoPayloadEnd = -1
+        var subType2 = 0
+        var subType3 = 0
 
-        // 第一遍扫描：找到 msgType, subSeq 和 operationInfo 的位置
+        // 第一遍扫描：找到 msgType、子类型和 operationInfo 的位置
         while (index < buffer.size) {
+            val tagStart = index
             val key = readVarInt(buffer, index) ?: break
             val fieldNumber = key.value ushr 3
             val wireType = key.value and 0x07
@@ -432,14 +467,20 @@ class PreventRecall : BaseSwitchHookItem() {
 
                     if (fieldNumber == 1) {
                         // qqMessage 嵌套消息
-                        val subBytes = buffer.copyOfRange(subStart, subEnd)
-                        val (t, s, opStart, opPayloadStart, opPayloadEnd) = parseMsgPushQQMessage(subBytes)
-                        msgType = t
-                        subSeq = s
-                        if (opStart >= 0) {
-                            operationInfoFieldStart = subStart + opStart
-                            operationInfoPayloadStart = subStart + opPayloadStart
-                            operationInfoPayloadEnd = subStart + opPayloadEnd
+                        qqTagStart = tagStart
+                        qqPayloadStart = subStart
+                        qqPayloadEnd = subEnd
+                        val layout = parseMsgPushQQMessage(buffer.copyOfRange(subStart, subEnd))
+                        msgType = layout.msgType
+                        subType2 = layout.subType2
+                        subType3 = layout.subType3
+                        if (layout.opTagStart >= 0) {
+                            bodyTagStart = subStart + layout.bodyTagStart
+                            bodyPayloadStart = subStart + layout.bodyPayloadStart
+                            bodyPayloadEnd = subStart + layout.bodyPayloadEnd
+                            opTagStart = subStart + layout.opTagStart
+                            opPayloadStart = subStart + layout.opPayloadStart
+                            opPayloadEnd = subStart + layout.opPayloadEnd
                         }
                     }
                 }
@@ -454,42 +495,73 @@ class PreventRecall : BaseSwitchHookItem() {
             }
         }
 
-        if (operationInfoFieldStart < 0) return null
-
-        val isRecall = msgType == 528 && subSeq == 138 || msgType == 732 && subSeq == 17
-        if (!isRecall) return null
+        if (opTagStart < 0) return null
+        if (!isRecallType(msgType, subType2, subType3)) return null
 
         // 提取原始撤回元数据（在修改前）
-        val recallMeta = extractRecallMeta(buffer, operationInfoPayloadStart, operationInfoPayloadEnd, msgType)
+        val recallMeta = extractRecallMeta(buffer, opPayloadStart, opPayloadEnd, msgType)
 
-        // 第二遍：修改 operationInfo
-        val newBuffer = when {
-            msgType == 528 && subSeq == 138 -> {
-                rewriteC2CRecallOpInfo(buffer, operationInfoPayloadStart, operationInfoPayloadEnd)
-            }
-            msgType == 732 && subSeq == 17 -> {
-                if (operationInfoPayloadEnd - operationInfoPayloadStart > 7) {
-                    rewriteGroupRecallOpInfo(buffer, operationInfoPayloadStart + 7, operationInfoPayloadEnd)
+        // 第二遍：修改 operationInfo 里的 msgSeq
+        val opPayload = buffer.copyOfRange(opPayloadStart, opPayloadEnd)
+        val newOpPayload = when (msgType) {
+            528 -> rewriteC2CRecallMsgSeq(opPayload)
+            732 -> {
+                if (opPayload.size > 7) {
+                    val rewritten = rewriteGroupRecallMsgSeq(opPayload.copyOfRange(7, opPayload.size))
+                    if (rewritten != null) opPayload.copyOfRange(0, 7) + rewritten else null
                 } else null
             }
             else -> null
         }
+        // LogUtils.d(TAG, "recall push: type=$msgType sub2=$subType2 sub3=$subType3 " +
+        //     "size=${buffer.size} rewritten=${newOpPayload != null} meta=${recallMeta?.key}")
+
+        // 由内向外重算 messageBody、qqMessage 的长度，保证改写后的 MsgPush 仍是合法 protobuf
+        val newBuffer = if (newOpPayload != null) {
+            val body = spliceField(buffer, bodyPayloadStart, opTagStart, opPayloadEnd, newOpPayload)
+            val qqMessage = spliceField(buffer, qqPayloadStart, bodyTagStart, bodyPayloadEnd, body)
+            spliceField(buffer, 0, qqTagStart, qqPayloadEnd, qqMessage)
+        } else null
 
         return RewriteResult(newBuffer, recallMeta)
     }
 
     /**
+     * 用新的 payload 替换 [tagStart, payloadEnd) 这一个字段，保留原 tag 字节，重写长度前缀
+     */
+    private fun spliceField(
+        buffer: ByteArray,
+        regionStart: Int,
+        tagStart: Int,
+        payloadEnd: Int,
+        payload: ByteArray
+    ): ByteArray {
+        val output = ByteArrayOutputStream(buffer.size + payload.size)
+        output.write(buffer, regionStart, tagStart - regionStart)
+        output.write(buffer[tagStart].toInt()) // 这几个字段的 tag 都是单字节
+        writeVarInt(output, payload.size)
+        output.write(payload)
+        output.write(buffer, payloadEnd, buffer.size - payloadEnd)
+        return output.toByteArray()
+    }
+
+    /**
      * 从 qqMessage 子消息中解析 msgType, subSeq 和 operationInfo 位置
      */
-    private fun parseMsgPushQQMessage(bytes: ByteArray): Quintuple {
+    private fun parseMsgPushQQMessage(bytes: ByteArray): MsgPushLayout {
         var msgType = 0
-        var subSeq = 0
-        var opFieldStart = -1
+        var subType2 = 0
+        var subType3 = 0
+        var bodyTagStart = -1
+        var bodyPayloadStart = -1
+        var bodyPayloadEnd = -1
+        var opTagStart = -1
         var opPayloadStart = -1
         var opPayloadEnd = -1
         var index = 0
 
         while (index < bytes.size) {
+            val tagStart = index
             val key = readVarInt(bytes, index) ?: break
             val fieldNumber = key.value ushr 3
             val wireType = key.value and 0x07
@@ -508,23 +580,27 @@ class PreventRecall : BaseSwitchHookItem() {
                     when (fieldNumber) {
                         2 -> {
                             // messageContentInfo
-                            val subBytes = bytes.copyOfRange(subStart, subEnd)
-                            val (t, s) = parseMsgTypeAndSubType(subBytes)
+                            val (t, s2, s3) = parseMsgTypeAndSubType(bytes.copyOfRange(subStart, subEnd))
                             msgType = t
-                            subSeq = s
+                            subType2 = s2
+                            subType3 = s3
                         }
                         3 -> {
                             // messageBody → 找 operationInfo
+                            bodyTagStart = tagStart
+                            bodyPayloadStart = subStart
+                            bodyPayloadEnd = subEnd
                             val subBytes = bytes.copyOfRange(subStart, subEnd)
                             var si = 0
                             while (si < subBytes.size) {
+                                val sTagStart = si
                                 val sk = readVarInt(subBytes, si) ?: break
                                 val sfn = sk.value ushr 3
                                 val swt = sk.value and 0x07
                                 si = sk.nextIndex
                                 if (sfn == 2 && swt == 2) {  // operationInfo is field 2 of MessageBody
                                     val sl = readVarInt(subBytes, si) ?: break
-                                    opFieldStart = subStart + (sk.nextIndex - 1)
+                                    opTagStart = subStart + sTagStart
                                     opPayloadStart = subStart + sl.nextIndex
                                     opPayloadEnd = subStart + sl.nextIndex + sl.value
                                     break
@@ -555,13 +631,22 @@ class PreventRecall : BaseSwitchHookItem() {
             }
         }
 
-        return Quintuple(msgType, subSeq, opFieldStart, opPayloadStart, opPayloadEnd)
+        return MsgPushLayout(
+            msgType, subType2, subType3,
+            bodyTagStart, bodyPayloadStart, bodyPayloadEnd,
+            opTagStart, opPayloadStart, opPayloadEnd
+        )
     }
 
-    private data class Quintuple(
+    /** qqMessage 内各层容器的位置（相对 qqMessage payload 的偏移） */
+    private data class MsgPushLayout(
         val msgType: Int,
-        val subSeq: Int,
-        val opFieldStart: Int,
+        val subType2: Int,
+        val subType3: Int,
+        val bodyTagStart: Int,
+        val bodyPayloadStart: Int,
+        val bodyPayloadEnd: Int,
+        val opTagStart: Int,
         val opPayloadStart: Int,
         val opPayloadEnd: Int
     )
@@ -648,6 +733,7 @@ class PreventRecall : BaseSwitchHookItem() {
         // 如果 peerUid 是当前用户，说明是对方撤回的，用 operatorUid 作为 peer
         // 否则 peerUid 就是对方
         val keyUin = if (peerUin == currentUin) operatorUin else peerUin
+        // LogUtils.d(TAG, "c2c meta: peer=$peerUid->$peerUin op=$operatorUid->$operatorUin seq=$msgSeq key=${keyUin}_$msgSeq")
 
         return RecallMeta(keyUin, 1, msgSeq)
     }
@@ -744,26 +830,8 @@ class PreventRecall : BaseSwitchHookItem() {
     }
 
     /**
-     * 私聊撤回：将 C2CRecallOperationInfo.info.msgSeq 设为 1
-     */
-    private fun rewriteC2CRecallOpInfo(
-        buffer: ByteArray,
-        payloadStart: Int,
-        payloadEnd: Int
-    ): ByteArray? {
-        val payload = buffer.copyOfRange(payloadStart, payloadEnd)
-        val newPayload = rewriteC2CRecallMsgSeq(payload) ?: return null
-
-        val output = ByteArrayOutputStream(buffer.size)
-        output.write(buffer, 0, payloadStart)
-        output.write(newPayload)
-        output.write(buffer, payloadEnd, buffer.size - payloadEnd)
-        return output.toByteArray()
-    }
-
-    /**
      * 修改 C2CRecallOperationInfo 中的 msgSeq 为 1
-     * 结构：C2CRecallOperationInfo(1: operatorUid, 2: peerUid, 20: msgSeq, ...)
+     * 结构：C2CRecallOperationInfo(1: info(1 operatorUid, 2 peerUid, 5 msgTime, 6 msgRandom, 20 msgSeq))
      */
     private fun rewriteC2CRecallMsgSeq(bytes: ByteArray): ByteArray? {
         var index = 0
@@ -781,7 +849,11 @@ class PreventRecall : BaseSwitchHookItem() {
                 val subEnd = subStart + length.value
                 val subBytes = bytes.copyOfRange(subStart, subEnd)
 
-                val newSubBytes = rewriteMsgSeqField(subBytes, 20) ?: return null
+                // msgSeq (20) 改为 1，msgRandom (6) 置 0，让内核按这两个标识都定位不到原消息
+                var newSubBytes = subBytes
+                rewriteMsgSeqField(newSubBytes, 20)?.let { newSubBytes = it }
+                rewriteMsgSeqField(newSubBytes, 6, 0)?.let { newSubBytes = it }
+                if (newSubBytes === subBytes) return null
 
                 val output = ByteArrayOutputStream(bytes.size)
                 output.write(bytes, 0, tagStart)
@@ -838,24 +910,6 @@ class PreventRecall : BaseSwitchHookItem() {
     }
 
     /**
-     * 群聊撤回：将 GroupRecallOperationInfo.info.msgInfo.msgSeq 设为 1
-     */
-    private fun rewriteGroupRecallOpInfo(
-        buffer: ByteArray,
-        payloadStart: Int,
-        payloadEnd: Int
-    ): ByteArray? {
-        val payload = buffer.copyOfRange(payloadStart, payloadEnd)
-        val newPayload = rewriteGroupRecallMsgSeq(payload) ?: return null
-
-        val output = ByteArrayOutputStream(buffer.size)
-        output.write(buffer, 0, payloadStart)
-        output.write(newPayload)
-        output.write(buffer, payloadEnd, buffer.size - payloadEnd)
-        return output.toByteArray()
-    }
-
-    /**
      * 修改 GroupRecallOperationInfo 中的 msgSeq 为 1
      * 结构：GroupRecallOperationInfo(4: peerId, 11: info(1: operatorUid, 3: msgInfo(1: msgSeq)), 37: msgSeq)
      */
@@ -883,7 +937,8 @@ class PreventRecall : BaseSwitchHookItem() {
                 writeVarInt(output, newSubBytes.size)
                 output.write(newSubBytes)
                 output.write(bytes, subEnd, bytes.size - subEnd)
-                return output.toByteArray()
+                // 顶层的 msgSeq (field 37) 若存在也一并改为 1
+                return rewriteMsgSeqField(output.toByteArray(), 37) ?: output.toByteArray()
             }
             index = when (wt) {
                 0 -> readVarInt(bytes, index)?.nextIndex ?: break
@@ -945,7 +1000,7 @@ class PreventRecall : BaseSwitchHookItem() {
     /**
      * 将消息中的 msgSeq 字段（field 1, wire type 0）设为 1
      */
-    private fun rewriteMsgSeqField(bytes: ByteArray, targetField: Int): ByteArray? {
+    private fun rewriteMsgSeqField(bytes: ByteArray, targetField: Int, value: Int = 1): ByteArray? {
         var index = 0
         while (index < bytes.size) {
             val key = readVarInt(bytes, index) ?: break
@@ -954,11 +1009,11 @@ class PreventRecall : BaseSwitchHookItem() {
             index = key.nextIndex
 
             if (fn == targetField && wt == 0) {
-                // 找到 msgSeq 字段，将其值改为 1
+                // 找到目标字段，改写其值（只重写这一层，外层长度由调用方重算）
                 val oldValue = readVarInt(bytes, index) ?: return null
                 val output = ByteArrayOutputStream(bytes.size)
                 output.write(bytes, 0, index)
-                writeVarInt(output, 1) // 新的 msgSeq = 1
+                writeVarInt(output, value)
                 output.write(bytes, oldValue.nextIndex, bytes.size - oldValue.nextIndex)
                 return output.toByteArray()
             }
@@ -996,8 +1051,7 @@ class PreventRecall : BaseSwitchHookItem() {
                 "com.tencent.mvi.base.mvi.MviUIState",
                 hostCL
             )
-            HookUtils.hookClassMethod(
-                vbClass, "handleUIState", arrayOf(mviUiStateClass),
+            vbClass.hookClassMethod("handleUIState", arrayOf(mviUiStateClass),
                 null
             ) { param -> onAIOMsgUpdate(param) }
             aioViewHookDone = true
@@ -1011,46 +1065,142 @@ class PreventRecall : BaseSwitchHookItem() {
      */
     private fun onAIOMsgUpdate(param: XC_MethodHook.MethodHookParam) {
         try {
-            // 没有撤回记录时直接返回，避免无谓的反射与视图查找
-            if (recallMetaMap.isEmpty()) return
-            if (!isEnabled()) return
-
-            val thisObject = param.thisObject
-
-            // 获取消息视图：优先用 e 字段（实际内容视图），备选 getHostView()
-            val itemView = getVBView(thisObject) ?: return
-            val rootView = itemView as? ViewGroup ?: return
-
-            // 仅在 adapter 未缓存时尝试捕获（避免每次消息更新都遍历视图树）
-            if (currentAIOAdapter?.get() == null) {
-                captureAIOAdapter(rootView)
-            }
-
-            // 获取 AIOMsgItem 字段（按 Class 缓存，命中后不再扫描字段）
-            val aioMsgItem = findAioMsgItem(thisObject) ?: return
-
-            // 获取 msgRecord
-            val msgRecord = ReflectUtils.callMethod(aioMsgItem, "getMsgRecord") ?: return
-
-            // 获取 peerUid 和 msgSeq
-            val peerUinLong = ReflectUtils.callMethod(msgRecord, "getPeerUin") as? Long
-            val msgSeqLong = ReflectUtils.callMethod(msgRecord, "getMsgSeq") as? Long
-            if (peerUinLong == null || msgSeqLong == null) return
-            val peerUin = peerUinLong.toString()
-            val msgSeq = msgSeqLong.toInt()
-
-            val lookupKey = "${peerUin}_$msgSeq"
-            val meta = recallMetaMap[lookupKey] ?: return
-
-            // 防止重复添加（tag 查找 O(1)，不再遍历子树）
-            val existing = rootView.getTag(RECALL_PROMPT_VIEW_ID) as? View
-            if (existing != null && existing.parent === rootView) return
-
-            // 添加「已撤回」提示标签
-            addRecallPromptView(rootView)
+            applyRecallLabel(param.thisObject)
         } catch (e: Exception) {
             LogUtils.e(TAG, "onAIOMsgUpdate: error - ${e.message}")
         }
+    }
+
+    /**
+     * 给一条消息视图加上或摘掉「已撤回」标签；视图绑定和撤回推送到达时都走这里
+     */
+    private fun applyRecallLabel(vb: Any) {
+        if (!isEnabled()) return
+
+        // 获取消息视图：优先用 e 字段（实际内容视图），备选 getHostView()
+        val itemView = getVBView(vb) ?: return
+        val rootView = itemView as? ViewGroup ?: return
+
+        // 记录视图所属的 VB，撤回推送到达时可直接对可见消息打标签，不依赖列表重新绑定
+        if (rootView.getTag(VB_OWNER_ID) !== vb) {
+            rootView.setTag(VB_OWNER_ID, vb)
+        }
+
+        // 记录最近一次绑定的消息根视图，据此定位当前会话的消息列表
+        if (lastAioRoot?.get() !== rootView) {
+            lastAioRoot = WeakReference(rootView)
+        }
+
+        // 仅在列表未缓存时尝试捕获（避免每次消息更新都遍历视图树）
+        if (currentAIOList?.get() == null) {
+            captureAIOList(rootView)
+        }
+
+        val existing = rootView.getTag(RECALL_PROMPT_VIEW_ID) as? View
+
+        // 没有撤回记录时直接返回，避免无谓的反射
+        if (recallMetaMap.isEmpty()) {
+            removeRecallPromptView(rootView, existing)
+            return
+        }
+
+        // 获取 AIOMsgItem 字段（按 Class 缓存，命中后不再扫描字段）
+        val aioMsgItem = findAioMsgItem(vb) ?: return
+
+        // 获取 msgRecord
+        val msgRecord = ReflectUtils.callMethod(aioMsgItem, "getMsgRecord") ?: return
+
+        // 获取 peerUid 和 msgSeq
+        val peerUinLong = ReflectUtils.callMethod(msgRecord, "getPeerUin") as? Long
+        val msgSeqLong = ReflectUtils.callMethod(msgRecord, "getMsgSeq") as? Long
+        if (peerUinLong == null || msgSeqLong == null) return
+        val peerUin = peerUinLong.toString()
+        val msgSeq = msgSeqLong.toInt()
+
+        val lookupKey = "${peerUin}_$msgSeq"
+        val matched = recallMetaMap[lookupKey] != null
+
+        if (matched && !isRecallableMessage(rootView, msgRecord, existing)) {
+            return
+        }
+
+        if (!matched) {
+            // 视图被复用给了一条未撤回的消息：残留的标签必须摘掉，否则会标到别的消息上
+            removeRecallPromptView(rootView, existing)
+            return
+        }
+
+        // 防止重复添加（tag 查找 O(1)，不再遍历子树）
+        if (existing != null && existing.parent === rootView) return
+
+        // 添加「已撤回」提示标签
+        addRecallPromptView(rootView)
+    }
+
+    /**
+     * 排除不是「一条被撤回的消息」的条目：灰色系统提示、刚发出的消息
+     */
+    private fun isRecallableMessage(rootView: ViewGroup, msgRecord: Any, promptView: View?): Boolean {
+        try {
+            // 灰色系统提示（撤回提示、进群提示等）的 msgType 是 528 / 732，没有可标记的内容
+            val msgType = ReflectUtils.callMethod(msgRecord, "getMsgType") as? Int
+            if (msgType == MSG_TYPE_C2C_TIP || msgType == MSG_TYPE_GROUP_TIP) return false
+
+            // 发送不到 2 秒的消息不判断，避免误判
+            val msgTime = ReflectUtils.callMethod(msgRecord, "getMsgTime") as? Long
+            if (msgTime != null && System.currentTimeMillis() / 1000 - msgTime < 2) return false
+        } catch (_: Exception) {}
+
+        // 灰色提示的根视图只有一两个子 View，正常消息的根视图有头像、昵称、内容等多个槽位
+        var slots = 0
+        for (i in 0 until rootView.childCount) {
+            if (rootView.getChildAt(i) !== promptView) slots++
+        }
+        return slots >= 5
+    }
+
+    private fun removeRecallPromptView(rootView: ViewGroup, existing: View?) {
+        if (existing == null) return
+        (existing.parent as? ViewGroup)?.removeView(existing)
+        if (rootView.getTag(RECALL_PROMPT_VIEW_ID) === existing) {
+            rootView.setTag(RECALL_PROMPT_VIEW_ID, null)
+        }
+    }
+
+    /**
+     * 撤回推送到达后，直接给当前可见的消息视图打标签，不依赖列表重新绑定
+     */
+    private fun refreshVisibleRecallLabels() {
+        try {
+            val list = currentAIOList?.get()
+            if (list == null || !list.isAttachedToWindow) {
+                triggerAIORefresh()
+                return
+            }
+            var handled = 0
+            for (i in 0 until list.childCount) {
+                val child = list.getChildAt(i) ?: continue
+                val vb = findViewBinderOwner(child, 0) ?: continue
+                applyRecallLabel(vb)
+                handled++
+            }
+            // 一个可见消息都没处理过（列表刚打开还没走绑定），退回让列表重新绑定
+            if (handled == 0) triggerAIORefresh()
+        } catch (e: Exception) {
+            LogUtils.e(TAG, "refreshVisibleRecallLabels: error - ${e.message}")
+        }
+    }
+
+    /** 在消息条目的视图树里找打了 VB_OWNER 标记的根视图 */
+    private fun findViewBinderOwner(view: View, depth: Int): Any? {
+        view.getTag(VB_OWNER_ID)?.let { return it }
+        if (depth >= 8 || view !is ViewGroup) return null
+        for (i in 0 until view.childCount) {
+            val child = view.getChildAt(i) ?: continue
+            val owner = findViewBinderOwner(child, depth + 1)
+            if (owner != null) return owner
+        }
+        return null
     }
 
     /**
@@ -1075,15 +1225,15 @@ class PreventRecall : BaseSwitchHookItem() {
     }
 
     /**
-     * 捕获当前 AIO 的 RecyclerView Adapter 引用
+     * 捕获当前 AIO 的消息列表及其 Adapter
      */
-    private fun captureAIOAdapter(view: View) {
+    private fun captureAIOList(view: View) {
         try {
-            val hadAdapter = currentAIOAdapter?.get() != null
+            val hadList = currentAIOList?.get() != null
 
             // 策略1：从当前 view 向上遍历父链
-            if (findRecyclerViewInParentChain(view)) {
-                if (!hadAdapter) triggerAIORefresh()
+            if (findMsgListInParentChain(view)) {
+                if (!hadList) refreshVisibleRecallLabels()
                 return
             }
 
@@ -1094,32 +1244,26 @@ class PreventRecall : BaseSwitchHookItem() {
                     val window = ReflectUtils.callMethod(activity, "getWindow")
                     if (window != null) {
                         val decorView = ReflectUtils.callMethod(window, "getDecorView") as? ViewGroup
-                        if (decorView != null && findRecyclerViewInTree(decorView, 0)) {
-                            if (!hadAdapter) triggerAIORefresh()
+                        if (decorView != null && findMsgListInTree(decorView, 0)) {
+                            if (!hadList) refreshVisibleRecallLabels()
                             return
                         }
                     }
                 } catch (_: Exception) {}
             }
         } catch (e: Exception) {
-            LogUtils.e(TAG, "captureAIOAdapter: error - ${e.message}")
+            LogUtils.e(TAG, "captureAIOList: error - ${e.message}")
         }
     }
 
-    /**
-     * 从 view 向上遍历父链查找 RecyclerView
-     */
-    private fun findRecyclerViewInParentChain(view: View): Boolean {
+    /** 绑定视图的最近一层 RecyclerView 祖先就是消息列表 */
+    private fun findMsgListInParentChain(view: View): Boolean {
         var parent: Any? = view.parent
         var depth = 0
         while (parent != null && depth < 50) {
-            val name = parent.javaClass.name
-            if (name.contains("RecyclerView")) {
-                val adapter = ReflectUtils.callMethod(parent, "getAdapter")
-                if (adapter != null) {
-                    currentAIOAdapter = WeakReference(adapter)
-                    return true
-                }
+            if (parent is ViewGroup && isRecyclerView(parent)) {
+                bindMsgList(parent)
+                return true
             }
             parent = (parent as? ViewGroup)?.parent
             depth++
@@ -1128,25 +1272,50 @@ class PreventRecall : BaseSwitchHookItem() {
     }
 
     /**
-     * 在 ViewGroup 树中递归查找 RecyclerView
+     * 在 ViewGroup 树中递归查找消息列表。
+     * 界面里还有通知列表、表情推荐等 RecyclerView，所以必须按条目类型确认是消息列表
      */
-    private fun findRecyclerViewInTree(root: ViewGroup, depth: Int): Boolean {
+    private fun findMsgListInTree(root: ViewGroup, depth: Int): Boolean {
         if (depth > 30) return false
         for (i in 0 until root.childCount) {
             val child = root.getChildAt(i) ?: continue
-            val name = child.javaClass.name
-            if (name.contains("RecyclerView")) {
-                val adapter = ReflectUtils.callMethod(child, "getAdapter")
-                if (adapter != null) {
-                    currentAIOAdapter = WeakReference(adapter)
-                    return true
-                }
+            if (child is ViewGroup && isRecyclerView(child) && hasMsgItemChild(child)) {
+                bindMsgList(child)
+                return true
             }
             if (child is ViewGroup) {
-                if (findRecyclerViewInTree(child, depth + 1)) return true
+                if (findMsgListInTree(child, depth + 1)) return true
             }
         }
         return false
+    }
+
+    private fun bindMsgList(list: ViewGroup) {
+        val adapter = ReflectUtils.callMethod(list, "getAdapter") ?: return
+        currentAIOList = WeakReference(list)
+        currentAIOAdapter = WeakReference(adapter)
+    }
+
+    private fun hasMsgItemChild(list: ViewGroup): Boolean {
+        for (i in 0 until list.childCount) {
+            val name = list.getChildAt(i)?.javaClass?.name ?: continue
+            if (name.contains("aio.holder.template") || name.contains("aio.msglist")) return true
+        }
+        return false
+    }
+
+    /**
+     * QQ 的消息列表是 androidx.recyclerview.widget.AIORecycleView，按类名匹配 "RecyclerView" 会漏掉它，
+     * 所以用宿主类加载器里的 RecyclerView 类型做 instanceof
+     */
+    private fun isRecyclerView(view: View): Boolean {
+        // 系统 View 的 classLoader 为 null，直接走类名回退；不用 XposedHelpers，避免找不到类时打印整段堆栈
+        val loader = view.javaClass.classLoader ?: return view.javaClass.name.contains("Recycle")
+        return try {
+            Class.forName("androidx.recyclerview.widget.RecyclerView", false, loader).isInstance(view)
+        } catch (_: Exception) {
+            view.javaClass.name.contains("Recycle")
+        }
     }
 
     /**
@@ -1170,10 +1339,13 @@ class PreventRecall : BaseSwitchHookItem() {
     }
 
     /**
-     * 主动触发 AIO 视图刷新，实现实时显示「已撤回」提示
+     * 让消息列表重新绑定可见条目（兜底：正常情况下撤回推送到达后直接打标签，不走这里）
      */
     private fun triggerAIORefresh() {
         try {
+            lastAioRoot?.get()?.takeIf { it.isAttachedToWindow }?.let {
+                findMsgListInParentChain(it)
+            }
             val adapter = currentAIOAdapter?.get()
             if (adapter == null) {
                 return
@@ -1189,16 +1361,26 @@ class PreventRecall : BaseSwitchHookItem() {
         val context = rootView.context
         val textView = TextView(context).apply {
             text = "消息已撤回"
-            textSize = 14f
+            textSize = 12f
             setTextColor(0xFF12B7F5.toInt()) // QQ蓝
             gravity = Gravity.CENTER
             id = RECALL_PROMPT_VIEW_ID
             isClickable = false
         }
-        rootView.addView(textView, ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
+        // 根视图是 FrameLayout 时贴底显示，避免盖住昵称行
+        val params = if (rootView is FrameLayout) {
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            )
+        } else {
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        rootView.addView(textView, params)
         rootView.setTag(RECALL_PROMPT_VIEW_ID, textView)
     }
 
@@ -1252,15 +1434,16 @@ class PreventRecall : BaseSwitchHookItem() {
     data class ProtoVarInt(val value: Int, val nextIndex: Int)
 
     private fun readVarInt(bytes: ByteArray, startIndex: Int): ProtoVarInt? {
-        var result = 0
+        // 用 Long 累加以支持 10 字节的 int64 varint（uid 等字段），超出 Int 的部分截断，只保证跳过长度正确
+        var result = 0L
         var shift = 0
         var index = startIndex
-        while (index < bytes.size && shift < Int.SIZE_BITS) {
+        while (index < bytes.size && shift < 64) {
             val byte = bytes[index].toInt() and 0xFF
-            result = result or ((byte and 0x7F) shl shift)
+            result = result or ((byte and 0x7F).toLong() shl shift)
             index++
             if ((byte and 0x80) == 0) {
-                return ProtoVarInt(result, index)
+                return ProtoVarInt(result.toInt(), index)
             }
             shift += 7
         }

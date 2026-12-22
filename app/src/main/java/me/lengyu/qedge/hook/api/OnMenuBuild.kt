@@ -1,5 +1,7 @@
 package me.lengyu.qedge.hook.api
 
+import android.util.Log
+import android.view.View
 import com.tencent.mobileqq.aio.msg.AIOMsgItem
 import com.tencent.qqnt.aio.menu.ui.QQCustomMenuExpandableLayout
 import com.tencent.qqnt.kernel.nativeinterface.MsgRecord
@@ -59,10 +61,8 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
                         if (!listener.isEnabled()) return@forEachChecked
                         if (items.any { isModuleItem(it, listener.menuKey) }) return@forEachChecked
 
-                        val args = listener.menuKey.split(",")
-                        if (args.size < 5) return@forEachChecked
-
-                        val targetTypes = args.subList(4, args.size).filter { it.isNotEmpty() }
+                        // 目标类型集合在注册时已解析好，这里不再每次长按都 split
+                        val targetTypes = listener.targetTypes ?: return@forEachChecked
                         if (targetTypes.isNotEmpty() && !targetTypes.contains(msgType)) {
                             return@forEachChecked
                         }
@@ -329,8 +329,30 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
         } catch (t: Throwable) {
             LogUtils.e("OnMenuBuild", "onClick error: " + t.message)
         } finally {
-            runCatching { expandable?.dismiss() }
+            runCatching { expandable?.let { dismissNative(it) } }
         }
+    }
+
+    /**
+     * 复刻原生收起链路：QQCustomMenuExpandableLayout$c.onClick → e.l() → f.onClick(view) → BubblePopupWindow.q()
+     * f 是 setMenuIconClickListener 设置的回调（menu/strategy/b），内部会调 af.a(false)
+     * → SelectableMenuHelper.m(false) 清除气泡文字选中态。我们替换了 OnClickListener，
+     * 必须手动补调，否则菜单收起了但选中态不会清除。
+     */
+    private fun dismissNative(layout: QQCustomMenuExpandableLayout) {
+        // 字段声明类型必须精确是 OnClickListener，避免误取 BubblePopupWindow 等也实现了该接口的字段
+        val nativeClickListener = layout.javaClass.declaredFields
+            .firstOrNull { it.type == View.OnClickListener::class.java }
+            ?.also { it.isAccessible = true }
+            ?.get(layout) as? View.OnClickListener
+        if (nativeClickListener == null) {
+            LogUtils.e("OnMenuBuild", "menu icon click listener not found, selection may remain")
+        } else {
+            runCatching { nativeClickListener.onClick(layout as View) }
+                .onFailure { LogUtils.e("OnMenuBuild", "native icon click listener failed: " + Log.getStackTraceString(it)) }
+        }
+        runCatching { layout.dismiss() }
+            .onFailure { LogUtils.e("OnMenuBuild", "dismiss failed: " + Log.getStackTraceString(it)) }
     }
 
     private fun addMenuItem(
@@ -376,6 +398,8 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
         getListenerSet().removeIf { l -> l.menuKey == menuKey }
         addListener(object : MenuClickListener {
             override val menuKey = menuKey
+            // 注册时解析一次，长按菜单时直接复用
+            override val targetTypes: Set<String>? = parseMenuTargetTypes(this.menuKey)
             override fun isEnabled(): Boolean = runCatching { enabled() }.getOrDefault(false)
             override fun onClick(msgData: MsgData) {
                 callback(msgData, menuKey)
@@ -399,7 +423,19 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
 
     interface MenuClickListener : Listener {
         val menuKey: String
+        /** menuKey 解析出的目标消息类型集合：null 表示段数不足（无效 key），空集合表示不限类型 */
+        val targetTypes: Set<String>? get() = parseMenuTargetTypes(menuKey)
         fun isEnabled(): Boolean = true
         fun onClick(msgData: MsgData)
     }
+}
+
+/**
+ * 把 "前缀,标签,显示名,?,类型1,类型2…" 形式的 menuKey 解析成目标消息类型集合。
+ * 段数不足 5 视为无效 key（返回 null），与原先在长按回调里当场 split 的判定一致。
+ */
+private fun parseMenuTargetTypes(key: String): Set<String>? {
+    val args = key.split(",")
+    if (args.size < 5) return null
+    return args.subList(4, args.size).filter { it.isNotEmpty() }.toSet()
 }

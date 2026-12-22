@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -62,7 +62,7 @@ object DisableAioLeftSwipe : BaseSwitchHookItem() {
                 LogUtils.e(TAG, "DrawerFrameViewGroup 滑动判定方法未找到")
                 return
             }
-            HookUtils.hookBefore(swipeMethod) { param ->
+            swipeMethod.hookBefore { param ->
                 if (!enabled) return@hookBefore
                 val xDetail = param.args?.getOrNull(0) as? Float ?: return@hookBefore
                 // xDetail < 0 表示手指向左滑动（露出右帧）

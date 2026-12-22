@@ -22,8 +22,8 @@ android {
         applicationId = "me.lengyu.qedge"
         minSdk = 28
         targetSdk = 37
-        versionCode = 38
-        versionName = "0.3.8"
+        versionCode = 45
+        versionName = "0.4.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -127,6 +127,10 @@ dependencies {
     compileOnly(libs.xposed)
     // rhino js engine
     implementation(libs.rhino)
+
+    // 匿名继承 Java 类 / 命名类 extends 宿主类：运行期生成 dex（引擎 SubclassGen 依赖）
+    implementation(files("libs/dexmaker-2.28.5.jar"))
+    implementation(files("libs/dalvik-dx-9.0.0_r3.jar"))
     // qq stub
     compileOnly(project(":qqinterface"))
 }

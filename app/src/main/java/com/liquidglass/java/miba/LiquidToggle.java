@@ -283,6 +283,9 @@ public class LiquidToggle extends ViewGroup implements LiquidGlassOverlay {
         return baseBackdrop;
     }
 
+    @Override
+    public boolean hasExplicitBackdrop() { return explicitBackdrop; }
+
     public void clearExplicitBackdrop() {
         explicitBackdrop = false;
         resolveAutomaticBackdrop();

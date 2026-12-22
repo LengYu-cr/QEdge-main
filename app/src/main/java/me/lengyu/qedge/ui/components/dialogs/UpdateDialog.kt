@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.view.Gravity
 import android.view.ViewGroup
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -34,10 +33,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.sp
 import me.lengyu.qedge.R
+import me.lengyu.qedge.ui.core.adaptive.DialogMaxWidth
 import me.lengyu.qedge.ui.core.compatibility.XposedComposeDialog
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.ui.core.theme.AccentBlue
 import me.lengyu.qedge.utils.LogUtils
+import me.lengyu.qedge.utils.Toasts
 
 class UpdateDialog(
     context: Context,
@@ -95,6 +96,8 @@ private fun UpdateContent(
     ) {
         Column(
             modifier = Modifier
+                // 平板适配：最宽 DialogMaxWidth，居中显示
+                .widthIn(max = DialogMaxWidth)
                 .padding(horizontal = 24.dp)
                 .fillMaxWidth()
                 .heightIn(max = maxHeight.dp)
@@ -230,6 +233,6 @@ private fun openInBrowser(context: Context, url: String) {
         context.startActivity(intent)
     } catch (e: Exception) {
         LogUtils.e(e)
-        Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+        Toasts.toast("无法打开浏览器")
     }
 }

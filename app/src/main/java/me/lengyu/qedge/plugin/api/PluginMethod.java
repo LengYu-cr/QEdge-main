@@ -35,6 +35,19 @@ import me.lengyu.qedge.utils.json.ProtoData;
 import me.lengyu.qedge.plugin.bean.BlackUser;
 import me.lengyu.qedge.plugin.bean.JointGroup;
 import com.tencent.mobileqq.data.Card;
+import org.luckypray.dexkit.DexKitBridge;
+import org.luckypray.dexkit.query.FindClass;
+import org.luckypray.dexkit.query.FindMethod;
+import org.luckypray.dexkit.query.enums.StringMatchType;
+import org.luckypray.dexkit.query.matchers.ClassMatcher;
+import org.luckypray.dexkit.query.matchers.FieldMatcher;
+import org.luckypray.dexkit.query.matchers.MethodMatcher;
+import org.luckypray.dexkit.result.ClassDataList;
+import org.luckypray.dexkit.result.MethodDataList;
+import org.luckypray.dexkit.wrap.DexClass;
+import org.luckypray.dexkit.wrap.DexMethod;
+import me.lengyu.qedge.utils.dexkit.DexKitManager;
+import me.lengyu.qedge.utils.dexkit.ScriptDexKitDialog;
 
 /**
  * @Author 冷雨
@@ -42,6 +55,8 @@ import com.tencent.mobileqq.data.Card;
  */
 public class PluginMethod {
     private final PluginCompiler compiler;
+    /** 类路径 → 已建好的 DexClassLoader，重复 loadJar / loadDex 直接复用 */
+    private final Map<String, java.lang.ClassLoader> loadedLoaders = new java.util.HashMap<>();
 
     public PluginMethod(PluginCompiler compiler) {
         this.compiler = compiler;
@@ -147,16 +162,50 @@ public class PluginMethod {
     public void loadJar(String path) {
         runWithErrorHandle(() -> {
             try {
-                java.lang.ClassLoader loader = JarLoader.loadJar(path);
-                compiler.getLoader().addClassLoader(loader);
+                obtainLoader(path);
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
         });
     }
 
+    /**
+     * 加载插件 dex（.dex / .jar / .apk）。与 loadJar 分开：先校验后缀，再复用同一个类路径的 loader。
+     * 加载进来的类会被 findClass / classLoader 全局看到。
+     */
     public void loadDex(String path) {
-        loadJar(path);
+        runWithErrorHandle(() -> {
+            try {
+                File file = new File(path);
+                if (!file.exists()) {
+                    throw new RuntimeException("dex 文件不存在: " + path);
+                }
+                String lower = path.toLowerCase();
+                if (!lower.endsWith(".dex") && !lower.endsWith(".jar") && !lower.endsWith(".apk")) {
+                    throw new RuntimeException("loadDex 只接受 .dex/.jar/.apk: " + path);
+                }
+                obtainLoader(path);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+    }
+
+    /** 同一个类路径只建一次 DexClassLoader，重复 loadJar / loadDex 时直接复用 */
+    private java.lang.ClassLoader obtainLoader(String path) throws Exception {
+        synchronized (loadedLoaders) {
+            java.lang.ClassLoader cached = loadedLoaders.get(path);
+            if (cached != null) {
+                return cached;
+            }
+            java.lang.ClassLoader loader = JarLoader.loadJar(path);
+            compiler.getLoader().addClassLoader(loader);
+            // loadDex 之前被解析过的类名会留下「找不到」的负缓存，加完 loader 必须清一次，
+            // 否则脚本里的 new Bridge() / 匿名继承 Bridge 这类用法一直判类不存在
+            me.lengyu.rbsh.engine.JavaBridge.clearClassCache();
+            loadedLoaders.put(path, loader);
+            return loader;
+        }
     }
 
     public void registerActivity(Class<?> activityClass) {
@@ -235,6 +284,11 @@ public class PluginMethod {
 
     public void clockIn(String group) {
         runWithErrorHandle(() -> ExtraTool.groupClockIn(group));
+    }
+
+    /** 同意/拒绝入群申请，seq 取 joinGroupRequest 事件的 seq，reason 为拒绝理由（同意时传 ""）；返回 "ok" 或失败原因 */
+    public String handleTroopJoinRequest(long seq, boolean agree, String reason) {
+        return runWithErrorHandle(() -> me.lengyu.qedge.hook.api.OnTroopJoinRequest.operate(seq, agree, reason));
     }
 
     public List<MemberInfo> getGroupMemberList(String group) {
@@ -936,7 +990,7 @@ public class PluginMethod {
         return runWithErrorHandle(() -> {
             try {
                 android.content.Context ctx = me.lengyu.qedge.utils.HostInfo.getContext();
-                return ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionCode;
+                return (int) ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).getLongVersionCode();
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
@@ -1017,11 +1071,7 @@ public class PluginMethod {
                     if (onPageFinished != null) onPageFinished.onPageFinished(view, url);
                 }
 
-                @Override
-                public boolean shouldOverrideUrlLoading(android.webkit.WebView view, String url) {
-                    return urlFilter != null && urlFilter.shouldOverrideUrlLoading(view, url);
-                }
-
+                // minSdk 28，系统只会回调 WebResourceRequest 版本；String 版本已废弃，不再覆盖
                 @Override
                 public boolean shouldOverrideUrlLoading(android.webkit.WebView view,
                                                         android.webkit.WebResourceRequest request) {
@@ -1192,6 +1242,11 @@ public class PluginMethod {
         runWithErrorHandle(() -> ExtraTool.sendMusic(platform, uin, title, desc, detailUrl, audio, img, mtype));
     }
 
+    /** 发送 QQ 分享卡（结构化卡片）到群：title 标题、desc 描述、prompt 提示文案、jumpUrl 跳转链接、cover 封面 */
+    public boolean sendShareCard(String qun, String title, String desc, String prompt, String jumpUrl, String cover) {
+        return runWithErrorHandle(() -> ExtraTool.sendShareCard(qun, title, desc, prompt, jumpUrl, cover));
+    }
+
     public List<String> getAbnormalUserList(String qun) {
         return runWithErrorHandle(() -> ExtraTool.getAbnormalUserList(qun));
     }
@@ -1242,7 +1297,8 @@ public class PluginMethod {
     public Object newInstance(String className, Object... args) {
         return runWithErrorHandle(() -> {
             try {
-                Class<?> cls = Class.forName(className);
+                // 与 findClass / classLoader 一致：走插件 loader 链，能看到 loadDex 进来的类
+                Class<?> cls = compiler.getLoader().loadClass(className);
                 return me.lengyu.qedge.utils.ReflectUtils.newInstance(cls, args);
             } catch (Exception e) {
                 throw new RuntimeException(e);
@@ -1253,7 +1309,8 @@ public class PluginMethod {
     public Object findClass(String className) {
         return runWithErrorHandle(() -> {
             try {
-                return Class.forName(className);
+                // 走插件 loader 链：模块自身 → loadDex 进来的 dex → 宿主，而不是裸 Class.forName
+                return compiler.getLoader().loadClass(className);
             } catch (ClassNotFoundException e) {
                 throw new RuntimeException(e);
             }
@@ -1809,6 +1866,36 @@ public class PluginMethod {
         return runWithErrorHandle(() -> ExtraTool.uploadImage(imagePath));
     }
 
+    /** 通过 OCR 通道上传图片/文件，返回图床 URL，失败返回空串 */
+    public String uploadOcrPic(String filepath) {
+        File file = new File(filepath);
+        if (!file.exists()) {
+            Toasts.toast("上传失败，文件不存在：" + filepath);
+            return "";
+        }
+        return runWithErrorHandle(() -> ExtraTool.uploadOcrPic(filepath));
+    }
+
+    /** 通过群作业通道上传图片，返回图床 URL，qun 传群号，失败返回空串 */
+    public String uploadQunHomeworkPic(String filepath, String qun) {
+        File file = new File(filepath);
+        if (!file.exists()) {
+            Toasts.toast("上传失败，文件不存在：" + filepath);
+            return "";
+        }
+        return runWithErrorHandle(() -> ExtraTool.uploadQunHomeworkPic(filepath, qun));
+    }
+
+    /** 通过小世界通道上传图片，返回 https://cdn.xsj.qq.com/... 链接，失败返回空串 */
+    public String uploadXsjPic(String filepath) {
+        File file = new File(filepath);
+        if (!file.exists()) {
+            Toasts.toast("上传失败，文件不存在：" + filepath);
+            return "";
+        }
+        return runWithErrorHandle(() -> ExtraTool.uploadXsjPic(filepath));
+    }
+
     public void sendMiniApp(String packageName, String appid, String token,
                                    String arkAppId, String miniAppPath,
                                    String uin, String appName, String desc,
@@ -1839,5 +1926,457 @@ public class PluginMethod {
 
     public Card getCard(String uin) {
         return runWithErrorHandle(() -> ExtraTool.getCard(uin));
+    }
+
+    // ==================== DexKit 方法/类查找（供脚本使用） ====================
+
+    /** 查找串行锁：进度弹窗全局只有一个，且避免并发打开多个 DexKitBridge */
+    private static final Object DEXKIT_LOCK = new Object();
+
+    /** 缓存按宿主版本号分文件存放，宿主升级后旧结果自动失效 */
+    private final String DEXKIT_CACHE = "dexkit_cache_" + HostInfo.versionCode;
+
+    /** 一次 DexKit 查询：在给定 bridge 上执行，返回全部命中的描述符 */
+    private interface DexKitQuery {
+        List<String> run(DexKitBridge bridge);
+    }
+
+    private interface BridgeSupplier {
+        DexKitBridge open();
+    }
+
+    /**
+     * 按条件查找方法，命中则缓存并返回方法描述符（如 Lcom/xxx;->a(Ljava/lang/String;)V），未找到返回 null。
+     * 已有缓存时直接返回，不弹窗、不扫描。必须在子线程调用。
+     *
+     * <p>query 为查询条件 JSON，所有字段均可选，条件之间是「与」的关系：
+     * <pre>
+     * name          方法名；nameMatch 匹配方式 equals(默认)/contains/startsWith/endsWith/similarRegex
+     * declaredClass 所在类名；classMatch 匹配方式，同上
+     * returnType    返回类型；returnMatch 匹配方式，同上
+     * paramTypes    参数类型列表，如 ["java.lang.String","int"]；也可用 paramCount 只限定个数
+     * usingStrings  方法体内出现的字符串，字符串或数组
+     * usingNumbers  方法体内出现的数字，数字或数组
+     * usingFields   方法体读写的字段，如 [{"name":"xxx","type":"java.lang.String"}]
+     * invokeMethods 方法体调用了符合条件的方法，元素为方法条件 JSON（字段同上，可嵌套）
+     * callers       调用了本方法的方法，元素为方法条件 JSON
+     * modifiers     修饰符，如 ["public","static"]
+     * </pre>
+     */
+    public String dexkitFindMethod(String key, JSONObject query) {
+        return runWithErrorHandle(() -> {
+            Map<String, DexKitQuery> queries = new java.util.LinkedHashMap<>();
+            queries.put(key, methodQuery(query));
+            return dexkitFindAll("方法", queries).get(key);
+        });
+    }
+
+    /** 同 {@link #dexkitFindMethod(String, JSONObject)}，query 为 JSON 字符串 */
+    public String dexkitFindMethod(String key, String query) {
+        return dexkitFindMethod(key, parseJson(query));
+    }
+
+    /** 直接传入 DexKit 原生查询对象查找方法，供熟悉 DexKit 的脚本使用 */
+    public String dexkitFindMethod(String key, FindMethod finder) {
+        return runWithErrorHandle(() -> dexkitFindOne("方法", key,
+                bridge -> descriptors(bridge.findMethod(finder))));
+    }
+
+    /**
+     * 按条件查找类，命中则缓存并返回类描述符（如 Lcom/xxx/Yyy;），未找到返回 null。必须在子线程调用。
+     *
+     * <p>query 字段均可选：className / classMatch / superClass / interfaces(数组或字符串) /
+     * usingStrings / source(源文件名) / fields(字段条件数组) / methods(方法条件数组) / modifiers
+     */
+    public String dexkitFindClass(String key, JSONObject query) {
+        return runWithErrorHandle(() -> {
+            Map<String, DexKitQuery> queries = new java.util.LinkedHashMap<>();
+            queries.put(key, classQuery(query));
+            return dexkitFindAll("类", queries).get(key);
+        });
+    }
+
+    /** 同 {@link #dexkitFindClass(String, JSONObject)}，query 为 JSON 字符串 */
+    public String dexkitFindClass(String key, String query) {
+        return dexkitFindClass(key, parseJson(query));
+    }
+
+    /** 直接传入 DexKit 原生查询对象查找类 */
+    public String dexkitFindClass(String key, FindClass finder) {
+        return runWithErrorHandle(() -> dexkitFindOne("类", key,
+                bridge -> descriptors(bridge.findClass(finder))));
+    }
+
+    /**
+     * 批量查找方法：一次打开 dex 完成全部查询。queries 为 { key : 方法条件 JSON }。
+     * 返回 { key : 描述符 }，未找到的 key 不在结果中。
+     */
+    public Map<String, String> dexkitFindMethods(JSONObject queries) {
+        return runWithErrorHandle(() -> dexkitFindAll("方法", buildQueries(queries, PluginMethod::methodQuery)));
+    }
+
+    /** 批量查找类，参数与返回同 {@link #dexkitFindMethods(JSONObject)} */
+    public Map<String, String> dexkitFindClasses(JSONObject queries) {
+        return runWithErrorHandle(() -> dexkitFindAll("类", buildQueries(queries, PluginMethod::classQuery)));
+    }
+
+    /** 查找（无缓存时）并返回 Method 对象，未找到返回 null。必须在子线程调用 */
+    public java.lang.reflect.Method dexkitMethod(String key, JSONObject query) {
+        return dexkitFindMethod(key, query) == null ? null : dexkitGetMethod(key);
+    }
+
+    /** 查找（无缓存时）并返回 Class 对象，未找到返回 null。必须在子线程调用 */
+    public Class<?> dexkitClass(String key, JSONObject query) {
+        return dexkitFindClass(key, query) == null ? null : dexkitGetClass(key);
+    }
+
+    /** 获取已缓存的方法描述符，无缓存返回 null */
+    public String dexkitGetMethodDescriptor(String key) {
+        return dexkitDescriptor(key);
+    }
+
+    /** 获取已缓存的类描述符，无缓存返回 null */
+    public String dexkitGetClassDescriptor(String key) {
+        return dexkitDescriptor(key);
+    }
+
+    /** 按缓存描述符解析出 Method 对象，无缓存返回 null */
+    public java.lang.reflect.Method dexkitGetMethod(String key) {
+        return runWithErrorHandle(() -> {
+            String descriptor = dexkitDescriptor(key);
+            if (descriptor == null) return null;
+            try {
+                return new DexMethod(descriptor)
+                        .getMethodInstance(me.lengyu.qedge.utils.ReflectUtils.hostClassLoader);
+            } catch (NoSuchMethodException e) {
+                throw new RuntimeException("DexKit 缓存的方法无法解析: " + key + " " + descriptor, e);
+            }
+        });
+    }
+
+    /** 按缓存描述符解析出 Class 对象，无缓存返回 null */
+    public Class<?> dexkitGetClass(String key) {
+        return runWithErrorHandle(() -> {
+            String descriptor = dexkitDescriptor(key);
+            if (descriptor == null) return null;
+            try {
+                return new DexClass(descriptor)
+                        .getInstance(me.lengyu.qedge.utils.ReflectUtils.hostClassLoader);
+            } catch (ClassNotFoundException e) {
+                throw new RuntimeException("DexKit 缓存的类无法解析: " + key + " " + descriptor, e);
+            }
+        });
+    }
+
+    /** 保存方法/类描述符到缓存（描述符可由查找结果或手工填写） */
+    public void dexkitPut(String key, String descriptor) {
+        runWithErrorHandle(() ->
+                JsonConfigUtils.putString(getConfigPath(), DEXKIT_CACHE, key, descriptor));
+    }
+
+    /** 是否已有该 key 的缓存 */
+    public boolean dexkitHas(String key) {
+        return runWithErrorHandle(() -> dexkitDescriptor(key) != null);
+    }
+
+    /** 删除某个 key 的缓存，下次查找会重新扫描 */
+    public void dexkitRemove(String key) {
+        runWithErrorHandle(() -> JsonConfigUtils.remove(getConfigPath(), DEXKIT_CACHE, key));
+    }
+
+    /** 清空本脚本的全部 DexKit 缓存 */
+    public void dexkitClear() {
+        runWithErrorHandle(() -> JsonConfigUtils.clear(getConfigPath(), DEXKIT_CACHE));
+    }
+
+    /** 返回本脚本全部 DexKit 缓存 { key : 描述符 } */
+    public Map<String, Object> dexkitAll() {
+        return runWithErrorHandle(() -> JsonConfigUtils.getConfigMap(getConfigPath(), DEXKIT_CACHE));
+    }
+
+    // ---------- 内部实现 ----------
+
+    private interface QueryBuilder {
+        DexKitQuery build(JSONObject query);
+    }
+
+    private static Map<String, DexKitQuery> buildQueries(JSONObject queries, QueryBuilder builder) {
+        try {
+            Map<String, DexKitQuery> map = new java.util.LinkedHashMap<>();
+            java.util.Iterator<String> keys = queries.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                map.put(key, builder.build(queries.getJSONObject(key)));
+            }
+            return map;
+        } catch (JSONException e) {
+            throw new IllegalArgumentException("DexKit 批量查询条件格式错误: " + e.getMessage(), e);
+        }
+    }
+
+    private String dexkitFindOne(String kind, String key, DexKitQuery query) {
+        Map<String, DexKitQuery> queries = new java.util.LinkedHashMap<>();
+        queries.put(key, query);
+        return dexkitFindAll(kind, queries).get(key);
+    }
+
+    /**
+     * 执行查找的总入口：先读缓存，未命中的 key 弹窗提示后依次扫描宿主 APK 与运行时 dex，
+     * 命中即写入缓存。返回 { key : 描述符 }，未找到的 key 不在结果中。
+     */
+    private Map<String, String> dexkitFindAll(String kind, Map<String, DexKitQuery> queries) {
+        Map<String, String> result = new java.util.HashMap<>();
+        takeCached(queries, result);
+        if (queries.isEmpty()) return result;
+
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            throw new IllegalStateException(
+                    "DexKit 查找必须在子线程调用，请用 new Thread(() -> { ... }).start() 包裹");
+        }
+        synchronized (DEXKIT_LOCK) {
+            // 等锁期间同一脚本的其它线程可能已查出同一个 key
+            takeCached(queries, result);
+            if (queries.isEmpty()) return result;
+
+            if (!DexKitManager.ensureLibrary()) {
+                throw new RuntimeException("libdexkit.so 加载失败，无法使用 DexKit");
+            }
+            Activity activity = QQCurrentEnv.getActivity();
+            if (activity != null) {
+                String first = queries.keySet().iterator().next();
+                String text = dexkitDialogText(kind, first);
+                android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+                handler.post(() -> ScriptDexKitDialog.show(activity, text));
+                try {
+                    scanDexKit(kind, queries, result, handler);
+                } finally {
+                    handler.post(ScriptDexKitDialog::dismiss);
+                }
+            } else {
+                scanDexKit(kind, queries, result, null);
+            }
+        }
+        for (String key : queries.keySet()) {
+            LogUtils.e("PluginMethod", "DexKit 未找到" + kind + ": " + key);
+        }
+        return result;
+    }
+
+    /** 从缓存读取未命中集合中已有的 key */
+    private void takeCached(Map<String, DexKitQuery> queries, Map<String, String> result) {
+        java.util.Iterator<String> it = queries.keySet().iterator();
+        while (it.hasNext()) {
+            String key = it.next();
+            String cached = dexkitDescriptor(key);
+            if (cached != null) {
+                result.put(key, cached);
+                it.remove();
+            }
+        }
+    }
+
+    private String dexkitDescriptor(String key) {
+        String value = JsonConfigUtils.getString(getConfigPath(), DEXKIT_CACHE, key, "");
+        return value.isEmpty() ? null : value;
+    }
+
+    /** 依次扫描宿主 APK 与运行时 dex，直到全部命中 */
+    private void scanDexKit(String kind, Map<String, DexKitQuery> queries,
+                            Map<String, String> result, android.os.Handler handler) {
+        String sourceDir = HostInfo.getHostContext() != null
+                ? HostInfo.getHostContext().getApplicationInfo().sourceDir : null;
+        if (sourceDir != null) {
+            scanSource("host apk", kind, queries, result, handler, () -> DexKitBridge.create(sourceDir));
+        }
+        ClassLoader loader = me.lengyu.qedge.utils.ReflectUtils.hostClassLoader;
+        for (int depth = 0; loader != null && depth < 8 && !queries.isEmpty(); depth++, loader = loader.getParent()) {
+            if (!(loader instanceof dalvik.system.BaseDexClassLoader)) continue;
+            ClassLoader current = loader;
+            scanSource("runtime dex #" + depth, kind, queries, result, handler,
+                    () -> DexKitBridge.create(current, true));
+        }
+    }
+
+    /** 打开一个来源，逐个执行尚未命中的查询；单个来源失败不影响后续来源 */
+    private void scanSource(String label, String kind, Map<String, DexKitQuery> queries,
+                            Map<String, String> result, android.os.Handler handler, BridgeSupplier supplier) {
+        try (DexKitBridge bridge = supplier.open()) {
+            java.util.Iterator<Map.Entry<String, DexKitQuery>> it = queries.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, DexKitQuery> entry = it.next();
+                String key = entry.getKey();
+                if (handler != null) {
+                    String text = dexkitDialogText(kind, key);
+                    handler.post(() -> ScriptDexKitDialog.update(text));
+                }
+                List<String> hits = entry.getValue().run(bridge);
+                if (hits.isEmpty()) continue;
+                String descriptor = hits.get(0);
+                result.put(key, descriptor);
+                JsonConfigUtils.putString(getConfigPath(), DEXKIT_CACHE, key, descriptor);
+                it.remove();
+            }
+        } catch (Throwable e) {
+            LogUtils.e("PluginMethod", "DexKit 扫描 " + label + " 失败: " + e.getMessage());
+        }
+    }
+
+    private String dexkitDialogText(String kind, String key) {
+        return "正在查找 " + key + " " + kind + "，来自 " + compiler.info.getName() + " 脚本";
+    }
+
+    private static DexKitQuery methodQuery(JSONObject query) {
+        return runMatcherQuery(() -> {
+            FindMethod find = new FindMethod();
+            find.matcher(buildMethodMatcher(query));
+            return bridge -> descriptors(bridge.findMethod(find));
+        });
+    }
+
+    private static DexKitQuery classQuery(JSONObject query) {
+        return runMatcherQuery(() -> {
+            FindClass find = new FindClass();
+            find.matcher(buildClassMatcher(query));
+            return bridge -> descriptors(bridge.findClass(find));
+        });
+    }
+
+    private interface MatcherSupplier {
+        DexKitQuery get() throws JSONException;
+    }
+
+    private static DexKitQuery runMatcherQuery(MatcherSupplier supplier) {
+        try {
+            return supplier.get();
+        } catch (JSONException e) {
+            throw new IllegalArgumentException("DexKit 查询条件格式错误: " + e.getMessage(), e);
+        }
+    }
+
+    private static List<String> descriptors(MethodDataList list) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < list.size(); i++) out.add(list.get(i).getDescriptor());
+        return out;
+    }
+
+    private static List<String> descriptors(ClassDataList list) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < list.size(); i++) out.add(list.get(i).getDescriptor());
+        return out;
+    }
+
+    private static StringMatchType matchType(JSONObject query, String field, StringMatchType def) {
+        String value = query.optString(field, "");
+        for (StringMatchType type : StringMatchType.values()) {
+            if (type.name().equalsIgnoreCase(value)) return type;
+        }
+        return def;
+    }
+
+    /** 字段值可为单个字符串或字符串数组 */
+    private static List<String> stringList(JSONObject query, String field) throws JSONException {
+        List<String> out = new ArrayList<>();
+        Object value = query.opt(field);
+        if (value instanceof JSONArray) {
+            JSONArray array = (JSONArray) value;
+            for (int i = 0; i < array.length(); i++) out.add(array.getString(i));
+        } else if (value != null) {
+            out.add(value.toString());
+        }
+        return out;
+    }
+
+    private static int modifierFlags(JSONObject query) throws JSONException {
+        int flags = 0;
+        for (String name : stringList(query, "modifiers")) {
+            switch (name.trim().toLowerCase()) {
+                case "public": flags |= java.lang.reflect.Modifier.PUBLIC; break;
+                case "private": flags |= java.lang.reflect.Modifier.PRIVATE; break;
+                case "protected": flags |= java.lang.reflect.Modifier.PROTECTED; break;
+                case "static": flags |= java.lang.reflect.Modifier.STATIC; break;
+                case "final": flags |= java.lang.reflect.Modifier.FINAL; break;
+                case "synchronized": flags |= java.lang.reflect.Modifier.SYNCHRONIZED; break;
+                case "native": flags |= java.lang.reflect.Modifier.NATIVE; break;
+                case "abstract": flags |= java.lang.reflect.Modifier.ABSTRACT; break;
+                case "strictfp": flags |= java.lang.reflect.Modifier.STRICT; break;
+                default: break;
+            }
+        }
+        return flags;
+    }
+
+    private static MethodMatcher buildMethodMatcher(JSONObject query) throws JSONException {
+        MethodMatcher matcher = new MethodMatcher();
+        StringMatchType def = matchType(query, "match", StringMatchType.Equals);
+        if (query.has("name")) {
+            matcher.name(query.getString("name"), matchType(query, "nameMatch", def));
+        }
+        if (query.has("declaredClass")) {
+            matcher.declaredClass(query.getString("declaredClass"), matchType(query, "classMatch", def));
+        }
+        if (query.has("returnType")) {
+            matcher.returnType(query.getString("returnType"), matchType(query, "returnMatch", def));
+        }
+        List<String> paramTypes = stringList(query, "paramTypes");
+        if (!paramTypes.isEmpty()) matcher.paramTypes(paramTypes);
+        if (query.has("paramCount")) matcher.paramCount(query.getInt("paramCount"));
+        for (String s : stringList(query, "usingStrings")) matcher.addUsingString(s, def);
+        JSONArray numbers = query.optJSONArray("usingNumbers");
+        if (numbers != null) {
+            for (int i = 0; i < numbers.length(); i++) matcher.addUsingNumber(numbers.get(i) instanceof Number ? (Number) numbers.get(i) : Double.parseDouble(numbers.getString(i)));
+        }
+        JSONArray fields = query.optJSONArray("usingFields");
+        if (fields != null) {
+            for (int i = 0; i < fields.length(); i++) {
+                JSONObject field = fields.getJSONObject(i);
+                FieldMatcher fieldMatcher = new FieldMatcher();
+                if (field.has("name")) fieldMatcher.name(field.getString("name"), matchType(field, "match", def));
+                if (field.has("type")) fieldMatcher.type(field.getString("type"), matchType(field, "match", def));
+                matcher.addUsingField(fieldMatcher);
+            }
+        }
+        JSONArray invokes = query.optJSONArray("invokeMethods");
+        if (invokes != null) {
+            for (int i = 0; i < invokes.length(); i++) matcher.addInvoke(buildMethodMatcher(invokes.getJSONObject(i)));
+        }
+        JSONArray callers = query.optJSONArray("callers");
+        if (callers != null) {
+            for (int i = 0; i < callers.length(); i++) matcher.addCaller(buildMethodMatcher(callers.getJSONObject(i)));
+        }
+        int flags = modifierFlags(query);
+        if (flags != 0) matcher.modifiers(flags);
+        return matcher;
+    }
+
+    private static ClassMatcher buildClassMatcher(JSONObject query) throws JSONException {
+        ClassMatcher matcher = new ClassMatcher();
+        StringMatchType def = matchType(query, "match", StringMatchType.Equals);
+        if (query.has("className")) {
+            matcher.className(query.getString("className"), matchType(query, "classMatch", def));
+        }
+        if (query.has("superClass")) {
+            matcher.superClass(query.getString("superClass"), matchType(query, "superMatch", def));
+        }
+        for (String s : stringList(query, "interfaces")) matcher.addInterface(s, def);
+        List<String> usingStrings = stringList(query, "usingStrings");
+        if (!usingStrings.isEmpty()) matcher.usingStrings(usingStrings, def);
+        if (query.has("source")) matcher.source(query.getString("source"), def);
+        JSONArray fields = query.optJSONArray("fields");
+        if (fields != null) {
+            for (int i = 0; i < fields.length(); i++) {
+                JSONObject field = fields.getJSONObject(i);
+                FieldMatcher fieldMatcher = new FieldMatcher();
+                if (field.has("name")) fieldMatcher.name(field.getString("name"), matchType(field, "match", def));
+                if (field.has("type")) fieldMatcher.type(field.getString("type"), matchType(field, "match", def));
+                matcher.addField(fieldMatcher);
+            }
+        }
+        JSONArray methods = query.optJSONArray("methods");
+        if (methods != null) {
+            for (int i = 0; i < methods.length(); i++) matcher.addMethod(buildMethodMatcher(methods.getJSONObject(i)));
+        }
+        int flags = modifierFlags(query);
+        if (flags != 0) matcher.modifiers(flags);
+        return matcher;
     }
 }

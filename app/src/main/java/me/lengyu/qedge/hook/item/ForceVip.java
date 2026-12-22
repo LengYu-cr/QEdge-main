@@ -4,6 +4,7 @@ import java.lang.reflect.Method;
 
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation;
 import me.lengyu.qedge.hook.base.BaseApiHookItem;
+import me.lengyu.qedge.utils.HostInfo;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.utils.ModuleConfig;
 import me.lengyu.qedge.utils.ReflectUtils;
@@ -24,6 +25,7 @@ public class ForceVip extends BaseApiHookItem {
 
     @Override
     public void loadHook() {
+        if (!HostInfo.INSTANCE.isQQ()) return;
         try {
             Class<?> vipManagerClass = ReflectUtils.hostClassLoader.loadClass(
                 "com.tencent.mobileqq.vip.VipStatusManagerImpl"

@@ -4,7 +4,7 @@ import android.os.Bundle
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -42,8 +42,8 @@ object RemoveQrCodeCheck : BaseSwitchHookItem() {
             }
 
         val target = check ?: return
-        HookUtils.hookReplace(target) { param ->
-            if (!isEnabled()) return@hookReplace HookUtils.invokeOriginalMethod(param)
+        target.hookReplace { param ->
+            if (!isEnabled()) return@hookReplace param.invokeOriginal()
             // 把首个 boolean 参数强制改为 false，解除风险校验。
             // 方法可能是 (boolean,String,Bundle) 或带前置 manager 的 (QrAgentLoginManager,boolean,String,Bundle)，
             // boolean 不一定是 args[0]，需遍历找到第一个 Boolean 参数再改写。
@@ -56,7 +56,7 @@ object RemoveQrCodeCheck : BaseSwitchHookItem() {
                     }
                 }
             }
-            HookUtils.invokeOriginalMethod(param)
+            param.invokeOriginal()
         }
     }
 }

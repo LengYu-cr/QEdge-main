@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseApiHookItem
 import me.lengyu.qedge.hook.base.Listener
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -195,7 +195,7 @@ object TimArkCardBypass : BaseApiHookItem<TimArkCardBypass.TimArkCardBypassListe
             checkMethod.isAccessible = true
 
             // HookAfter 原判断完成后强制 true,保持 QFun 一致的语义:仅修改白名单判断结果.
-            HookUtils.hookAfter(checkMethod) { param ->
+            checkMethod.hookAfter { param ->
                 if (!isEnabled()) return@hookAfter
                 val ret = param.result
                 if (ret != true) param.result = true

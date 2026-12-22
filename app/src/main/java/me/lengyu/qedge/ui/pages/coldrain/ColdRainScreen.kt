@@ -1,13 +1,32 @@
 package me.lengyu.qedge.ui.pages.coldrain
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
+import android.view.View
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,22 +44,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ripple
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,13 +77,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -66,8 +99,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.Popup
@@ -75,19 +110,34 @@ import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import com.liquidglass.java.miba.ActivityBackdropManager
+import com.liquidglass.java.miba.Highlight
+import com.liquidglass.java.miba.LiquidBottomTab
+import com.liquidglass.java.miba.LiquidBottomTabs
+import com.liquidglass.java.miba.LiquidGlassView
+import com.liquidglass.java.miba.Shadow
 import me.lengyu.qedge.R
 import me.lengyu.qedge.coldrain.ai.ColdRainAi
 import me.lengyu.qedge.coldrain.ai.McpClient
+import me.lengyu.qedge.coldrain.ai.McpServer
+import me.lengyu.qedge.coldrain.ai.McpWindow
 import me.lengyu.qedge.coldrain.ai.ToolLog
+import me.lengyu.qedge.hook.item.KeepAliveHook
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
 import me.lengyu.qedge.ui.components.atoms.QEdgeCard
 import me.lengyu.qedge.ui.components.atoms.QEdgeSwitch
 import me.lengyu.qedge.ui.components.dialogs.GlassDialog
 import me.lengyu.qedge.ui.components.dialogs.glassDialogSurface
+import me.lengyu.qedge.ui.core.adaptive.ContentMaxWidth
+import me.lengyu.qedge.ui.core.adaptive.dialogWidth
 import me.lengyu.qedge.ui.core.compatibility.QEdgeBottomDialog
 import me.lengyu.qedge.ui.core.theme.AccentBlue
 import me.lengyu.qedge.ui.core.theme.AccentRed
@@ -95,7 +145,13 @@ import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.ui.core.theme.isBgImageActive
 import me.lengyu.qedge.ui.core.theme.resolveDarkTheme
 import me.lengyu.qedge.ui.widget.glass.GlassBackdropHost
+import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.HttpUtils
+import me.lengyu.qedge.utils.qq.ExtraTool
+import me.lengyu.qedge.utils.qq.QQCurrentEnv
+import me.lengyu.qedge.utils.qq.TroopTool
+import java.io.File
+import java.io.FileOutputStream
 import me.lengyu.qedge.utils.Toasts
 
 @Composable
@@ -137,16 +193,31 @@ fun ColdRainScreen(
     var aiVoiceId by remember { mutableStateOf(ColdRainConfig.getString(ColdRainAi.CFG_VOICE, "")) }
     var aiVoiceName by remember { mutableStateOf(ColdRainConfig.getString(ColdRainAi.CFG_VOICE_NAME, "")) }
     var aiPrivateAll by remember { mutableStateOf(ColdRainConfig.getBoolean("ai_private_all", false)) }
+    // 自动断句：开（默认）按换行拆成多条发；关则整段作为一条消息发
+    var aiAutoSplit by remember {
+        mutableStateOf(ColdRainConfig.getBoolean(ColdRainAi.CFG_AUTO_SPLIT, true))
+    }
     var aiSelfTrigger by remember {
         mutableStateOf(ColdRainConfig.getBoolean(ColdRainAi.CFG_SELF_TRIGGER, false))
     }
     var aiSelfPrefix by remember { mutableStateOf(ColdRainAi.getSelfPrefix()) }
+    var aiThinking by remember {
+        mutableStateOf(ColdRainConfig.getBoolean(ColdRainAi.CFG_THINKING, true))
+    }
+    var aiThinkingEffort by remember { mutableStateOf(ColdRainAi.globalThinkingEffort()) }
 
     // 外部 MCP 工具：总开关 + 多个服务
     var mcpEnabled by remember { mutableStateOf(ColdRainConfig.getBoolean(McpClient.CFG_ENABLED, false)) }
     var mcpServers by remember { mutableStateOf<List<McpClient.ServerConfig>>(emptyList()) }
     var showAiMcpDialog by remember { mutableStateOf(false) }
     var showAiToolLogDialog by remember { mutableStateOf(false) }
+
+    // 正向 MCP：模块自己当服务端，把工具接口暴露给外部应用
+    var fwdMcpEnabled by remember {
+        mutableStateOf(ColdRainConfig.getBoolean(McpServer.CFG_ENABLED, false))
+    }
+    var fwdMcpPort by remember { mutableStateOf(McpServer.configuredPort()) }
+    var showFwdMcpDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         mcpServers = withContext(Dispatchers.IO) { McpClient.servers() }
@@ -161,10 +232,11 @@ fun ColdRainScreen(
     var showHourlyCustomDialog by remember { mutableStateOf(false) }
     var showAiPersonaDialog by remember { mutableStateOf(false) }
     var showAiPrefixDialog by remember { mutableStateOf(false) }
+    var showThinkingDialog by remember { mutableStateOf(false) }
     var showAiApiConfigDialog by remember { mutableStateOf(false) }
     var showAiClearDialog by remember { mutableStateOf(false) }
-    var aiTesting by remember { mutableStateOf(false) }
-    var aiTestResult by remember { mutableStateOf("") }
+    // 测试连通性弹窗：内容只用状态变量暂存，关闭即丢，不写配置
+    var showAiTestDialog by remember { mutableStateOf(false) }
 
     // 自定义背景图由页面容器画在底层，页面自己再铺一层不透明主题底色会把图整块盖住；
     // 无背景图时保持原来的主题底色，行为不变
@@ -174,7 +246,9 @@ fun ColdRainScreen(
         modifier = modifier
             .fillMaxSize()
             .then(pageBackground)
-            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.statusBars),
+        // 平板适配：宽屏时让内容列收窄后水平居中（背景仍铺满整屏）
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // 懒加载：切页动画里只组合屏幕内的卡片，
         // 避免十几张玻璃卡片 + 几十个开关在滑动时一次性组合造成掉帧
@@ -182,6 +256,8 @@ fun ColdRainScreen(
             state = listState,
             modifier = Modifier
                 .weight(1f)
+                // 平板：最宽 ContentMaxWidth，手机上是满宽，布局不变
+                .widthIn(max = ContentMaxWidth)
                 .fillMaxWidth(),
             contentPadding = PaddingValues(
                 start = 16.dp,
@@ -258,11 +334,27 @@ fun ColdRainScreen(
 
                             SwitchItemColdRain(
                                 title = "私聊允许非代管触发",
-                                description = "关闭时只有代管可以私聊触发",
+                                description = "开启后所有好友私聊都能触发；也可在私聊里发 /on 单独开启",
                                 checked = aiPrivateAll,
                                 onCheckedChange = {
                                     aiPrivateAll = it
                                     ColdRainConfig.setBoolean("ai_private_all", it)
+                                }
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            SwitchItemColdRain(
+                                title = "自动断句",
+                                description = if (aiAutoSplit) {
+                                    "按换行把回复拆成多条消息发出（当前行为）"
+                                } else {
+                                    "等 AI 完整输出后整段作为一条消息发出，无内容不发送"
+                                },
+                                checked = aiAutoSplit,
+                                onCheckedChange = {
+                                    aiAutoSplit = it
+                                    ColdRainConfig.setBoolean(ColdRainAi.CFG_AUTO_SPLIT, it)
                                 }
                             )
 
@@ -300,6 +392,13 @@ fun ColdRainScreen(
                             )
 
                             ConfigItemColdRain(
+                                title = "思考配置（全局）",
+                                value = if (!aiThinking) "已关闭思考"
+                                else "思考强度：" + THINKING_LABELS[thinkingEffortIndex(aiThinkingEffort)],
+                                onClick = { showThinkingDialog = true }
+                            )
+
+                            ConfigItemColdRain(
                                 title = "外部 MCP 工具",
                                 value = when {
                                     !mcpEnabled -> "未开启"
@@ -307,6 +406,17 @@ fun ColdRainScreen(
                                     else -> "已开启 · ${mcpServers.count { it.enabled }} 个服务"
                                 },
                                 onClick = { showAiMcpDialog = true }
+                            )
+
+                            ConfigItemColdRain(
+                                title = "正向 MCP 服务",
+                                value = when {
+                                    !fwdMcpEnabled -> "未开启"
+                                    !McpServer.getInstance().isRunning ->
+                                        "已开启 · 端口 $fwdMcpPort 未监听（被占用？）"
+                                    else -> "已开启 · 端口 $fwdMcpPort，外部应用可连接"
+                                },
+                                onClick = { showFwdMcpDialog = true }
                             )
 
                             ConfigItemColdRain(
@@ -320,40 +430,13 @@ fun ColdRainScreen(
                                 horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                TextButton(
-                                    enabled = !aiTesting,
-                                    onClick = {
-                                        aiTesting = true
-                                        aiTestResult = ""
-                                        scope.launch {
-                                            val result = testAiConnectivity(
-                                                aiApiUrl.trim(), aiApiKey.trim(), aiModel.trim()
-                                            )
-                                            aiTesting = false
-                                            aiTestResult = result
-                                            Toasts.toast(result)
-                                        }
-                                    }
-                                ) {
+                                TextButton(onClick = { showAiTestDialog = true }) {
                                     Text(
-                                        if (aiTesting) "测试中..." else "测试AI模型的连通性",
+                                        "测试AI模型的连通性",
                                         fontSize = 13.sp,
-                                        color = if (aiTesting) colors.textSecondary else AccentBlue
+                                        color = AccentBlue
                                     )
                                 }
-                            }
-
-                            if (aiTestResult.isNotEmpty()) {
-                                Text(
-                                    aiTestResult,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp,
-                                    color = if (aiTestResult.startsWith("连接成功")) {
-                                        colors.textSecondary
-                                    } else {
-                                        AccentRed
-                                    }
-                                )
                             }
 
                             ConfigItemColdRain(
@@ -386,8 +469,8 @@ fun ColdRainScreen(
                                 "   · API Key：服务商后台复制的密钥，原样粘贴\n" +
                                 "   · 模型：点「获取列表」从下拉里选，或手动输入，例如 deepseek-chat\n" +
                                 "   填完点「确定」保存\n" +
-                                "2. 点「测试连通性」，显示「连接成功」才算配好；\n" +
-                                "   失败一般是地址写错、Key 失效或地址少了 /v1\n" +
+                                "2. 点「测试连通性」，在弹窗里随便发一句话，能正常返回内容才算配好；\n" +
+                                "   失败会直接显示 HTTP 状态码和接口原始返回，一般是地址写错、Key 失效或地址少了 /v1\n" +
                                 "3. 打开上面「总开关」，然后配置全局代管QQ（在下面冷雨Java里面配置），再在群里发一次 /on，本群才开始响应\n" +
                                 "\n" +
                                 "【二、群里怎么让它说话】\n" +
@@ -414,8 +497,10 @@ fun ColdRainScreen(
                                 "\n" +
                                 "【六、其它面板设置】\n" +
                                 "· 人设设定：改 AI 的性格与说话风格\n" +
+                                "· 开启思考 / 思考强度：控制模型是否推理、推理多深（全局生效）\n" +
+                                "· 单群 / 单个好友私聊可在会话里发 /think low|high|max 覆盖强度，/think 默认 恢复跟随全局\n" +
                                 "· 音色模型：语音回复用哪个音色\n" +
-                                "· 私聊允许非代管触发：关掉后只有代管私聊能触发\n" +
+                                "· 私聊允许非代管触发：即私聊 /on all，所有好友都能触发；私聊发 /on 可单独开启某个好友\n" +
                                 "· 允许自己触发：开启后 AI 也会回复自己发的消息\n" +
                                 "\n" +
                                 "【七、指令忘了】群里发 /help 查看全部指令",
@@ -511,7 +596,9 @@ fun ColdRainScreen(
 
                     ConfigItemColdRain(
                         title = "全局代管",
-                        value = if (globalAdmins.isEmpty()) "未设置" else globalAdmins,
+                        value = parseAdminList(globalAdmins).let {
+                            if (it.isEmpty()) "未设置" else "${it.size} 人"
+                        },
                         onClick = { showGlobalAdminsDialog = true }
                     )
 
@@ -690,113 +777,286 @@ fun ColdRainScreen(
     }
 
     if (showGlobalAdminsDialog) {
-        var inputText by remember { mutableStateOf(globalAdmins) }
+        var adminList by remember { mutableStateOf(parseAdminList(ColdRainConfig.globalAdmins)) }
+        var addingAdmin by remember { mutableStateOf(false) }
+        var addInput by remember { mutableStateOf("") }
+        var addError by remember { mutableStateOf("") }
+        val selfUin = remember { runCatching { QQCurrentEnv.getCurrentUin() }.getOrDefault("") }
+        val saveAdmins: (List<String>) -> Unit = { list ->
+            adminList = list
+            val joined = list.joinToString(",")
+            globalAdmins = joined
+            ColdRainConfig.setString("global_admins", joined)
+        }
         ColdRainGlassDialog(
-            title = "全局代管",
+            title = "全局代管（${adminList.size}）",
             onDismiss = { showGlobalAdminsDialog = false },
-            onConfirm = {
-                globalAdmins = inputText.trim()
-                ColdRainConfig.setString("global_admins", globalAdmins)
-                showGlobalAdminsDialog = false
-            }
+            showFooter = false,
+            headerAction = {
+                IconButton(onClick = {
+                    addingAdmin = !addingAdmin
+                    if (!addingAdmin) {
+                        addInput = ""
+                        addError = ""
+                    }
+                }) {
+                    Text(
+                        if (addingAdmin) "×" else "＋",
+                        fontSize = 20.sp,
+                        color = AccentBlue
+                    )
+                }
+            },
+            topContent = {
+                AnimatedVisibility(visible = addingAdmin) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = addInput,
+                                onValueChange = {
+                                    addInput = it.filter { c -> c.isDigit() }.take(11)
+                                    addError = ""
+                                },
+                                singleLine = true,
+                                label = { Text("QQ号") },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            TextButton(onClick = {
+                                val qq = addInput.trim()
+                                when {
+                                    qq.isEmpty() -> addError = "请输入 QQ 号"
+                                    qq == selfUin -> addError = "不能添加自己"
+                                    qq.length !in 5..11 -> addError = "QQ 号格式不对"
+                                    adminList.contains(qq) -> addError = "该 QQ 已在全局代管里，不能重复添加"
+                                    else -> {
+                                        saveAdmins(adminList + qq)
+                                        addInput = ""
+                                        addError = ""
+                                        addingAdmin = false
+                                    }
+                                }
+                            }) {
+                                Text("保存", color = AccentBlue)
+                            }
+                        }
+                        if (addError.isNotEmpty()) {
+                            Text(addError, fontSize = 12.sp, color = AccentRed)
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
+            },
+            onConfirm = {}
         ) {
             val colors = QEdgeTheme.colors
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = { inputText = it },
-                singleLine = true,
-                label = { Text("多个QQ用逗号分隔") }
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                "全局代管拥有所有群的管理权限",
-                fontSize = 12.sp,
-                color = colors.textSecondary
-            )
+            if (adminList.isEmpty()) {
+                Text(
+                    "暂无全局代管，点右上角 ＋ 添加",
+                    fontSize = 13.sp,
+                    color = colors.textSecondary
+                )
+            }
+            adminList.forEach { uin ->
+                GlobalAdminRow(uin = uin, onDelete = { saveAdmins(adminList - uin) })
+                Spacer(modifier = Modifier.height(8.dp))
+            }
         }
     }
 
     if (showGroupAdminsDialog) {
-        var inputGroupUin by remember { mutableStateOf("") }
-        var inputAdmins by remember { mutableStateOf("") }
-        ColdRainGlassDialog(
-            title = "本群代管",
-            onDismiss = { showGroupAdminsDialog = false },
-            confirmText = "保存",
-            dismissText = "关闭",
-            onConfirm = {
-                val groupUin = inputGroupUin.trim()
-                val admins = inputAdmins.trim()
-                if (groupUin.isNotEmpty() && admins.isNotEmpty()) {
-                    ColdRainConfig.setGroupAdmins(groupUin, admins)
-                    groupAdminEntries = ColdRainConfig.getGroupAdminEntries()
-                    inputGroupUin = ""
-                    inputAdmins = ""
-                }
+        // 两级页面：群列表 -> 某个群的代管列表
+        var groups by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+        var loadingGroups by remember { mutableStateOf(true) }
+        var selectedGroup by remember { mutableStateOf("") }
+        var selectedGroupName by remember { mutableStateOf("") }
+        var groupAdminList by remember { mutableStateOf<List<String>>(emptyList()) }
+        var addingAdmin by remember { mutableStateOf(false) }
+        var addInput by remember { mutableStateOf("") }
+        var addError by remember { mutableStateOf("") }
+        val selfUin = remember { runCatching { QQCurrentEnv.getCurrentUin() }.getOrDefault("") }
+        // 两页各自的滚动状态：返回列表时停在原来的位置
+        val listScroll = rememberScrollState()
+        val detailScroll = rememberScrollState()
+
+        LaunchedEffect(Unit) {
+            loadingGroups = true
+            groups = withContext(Dispatchers.IO) {
+                runCatching {
+                    TroopTool.getGroupList().map { it.group to it.groupName }
+                }.getOrDefault(emptyList())
             }
-        ) {
-            val colors = QEdgeTheme.colors
-            if (groupAdminEntries.isEmpty()) {
-                Text(
-                    "尚未配置任何群",
-                    fontSize = 12.sp,
-                    color = colors.textSecondary
-                )
+            loadingGroups = false
+        }
+
+        val saveGroupAdmins: (List<String>) -> Unit = { list ->
+            groupAdminList = list
+            if (selectedGroup.isNotEmpty()) {
+                if (list.isEmpty()) {
+                    ColdRainConfig.removeGroupAdmins(selectedGroup)
+                } else {
+                    ColdRainConfig.setGroupAdmins(selectedGroup, list.joinToString(","))
+                }
+                groupAdminEntries = ColdRainConfig.getGroupAdminEntries()
+            }
+        }
+
+        fun backToGroupList() {
+            selectedGroup = ""
+            selectedGroupName = ""
+            groupAdminList = emptyList()
+            addingAdmin = false
+            addInput = ""
+            addError = ""
+        }
+
+        val inDetail = selectedGroup.isNotEmpty()
+        ColdRainGlassDialog(
+            title = if (inDetail) {
+                "${selectedGroupName.ifEmpty { "群 $selectedGroup" }}（${groupAdminList.size}）"
             } else {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 160.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    groupAdminEntries.forEach { (groupUin, admins) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "群 $groupUin",
-                                    fontSize = 13.sp,
-                                    color = colors.textPrimary
+                "本群代管（${groups.size} 个群）"
+            },
+            onDismiss = { showGroupAdminsDialog = false },
+            showFooter = false,
+            contentScrollState = if (inDetail) detailScroll else listScroll,
+            headerLeading = {
+                // 返回键只出现在详情页，且位于滑动区域外的左上角
+                if (inDetail) {
+                    TextButton(onClick = { backToGroupList() }) {
+                        Text("‹ 返回", color = AccentBlue, fontSize = 14.sp)
+                    }
+                }
+            },
+            headerAction = {
+                if (inDetail) {
+                    IconButton(onClick = {
+                        addingAdmin = !addingAdmin
+                        if (!addingAdmin) {
+                            addInput = ""
+                            addError = ""
+                        }
+                    }) {
+                        Text(if (addingAdmin) "×" else "＋", fontSize = 20.sp, color = AccentBlue)
+                    }
+                }
+            },
+            topContent = {
+                if (inDetail) {
+                    AnimatedVisibility(visible = addingAdmin) {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = addInput,
+                                    onValueChange = {
+                                        addInput = it.filter { c -> c.isDigit() }.take(11)
+                                        addError = ""
+                                    },
+                                    singleLine = true,
+                                    label = { Text("QQ号") },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Text(
-                                    admins,
-                                    fontSize = 12.sp,
-                                    color = colors.textSecondary
-                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                TextButton(onClick = {
+                                    val qq = addInput.trim()
+                                    when {
+                                        qq.isEmpty() -> addError = "请输入 QQ 号"
+                                        qq == selfUin -> addError = "不能添加自己"
+                                        qq.length !in 5..11 -> addError = "QQ 号格式不对"
+                                        groupAdminList.contains(qq) -> addError = "该 QQ 已在本群代管里，不能重复添加"
+                                        else -> {
+                                            saveGroupAdmins(groupAdminList + qq)
+                                            addInput = ""
+                                            addError = ""
+                                            addingAdmin = false
+                                        }
+                                    }
+                                }) {
+                                    Text("保存", color = AccentBlue)
+                                }
                             }
-                            TextButton(onClick = {
-                                ColdRainConfig.removeGroupAdmins(groupUin)
-                                groupAdminEntries = ColdRainConfig.getGroupAdminEntries()
-                            }) {
-                                Text("删除", color = AccentRed)
+                            if (addError.isNotEmpty()) {
+                                Text(addError, fontSize = 12.sp, color = AccentRed)
                             }
+                            Spacer(modifier = Modifier.height(10.dp))
                         }
                     }
                 }
+            },
+            onConfirm = {}
+        ) {
+            val colors = QEdgeTheme.colors
+            if (!inDetail) {
+                // ---------- 群列表 ----------
+                if (loadingGroups) {
+                    Text("正在读取群列表…", fontSize = 13.sp, color = colors.textSecondary)
+                } else if (groups.isEmpty()) {
+                    Text("没有读取到群列表", fontSize = 13.sp, color = colors.textSecondary)
+                }
+                groups.forEach { (groupUin, groupName) ->
+                    val admins = parseAdminList(
+                        runCatching { ColdRainConfig.getString("group_admins_$groupUin") }.getOrDefault("")
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (colors.isDark) Color.White.copy(alpha = 0.08f)
+                                else Color.Black.copy(alpha = 0.04f)
+                            )
+                            .clickable {
+                                selectedGroup = groupUin
+                                selectedGroupName = groupName
+                                groupAdminList = admins
+                                addingAdmin = false
+                                addInput = ""
+                                addError = ""
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GroupAvatar(groupUin)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    groupName.ifEmpty { "群 $groupUin" },
+                                    fontSize = 14.sp,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                AdminCountBadge(admins.size)
+                            }
+                            Text(
+                                groupUin,
+                                fontSize = 11.sp,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Text("›", fontSize = 18.sp, color = colors.textSecondary)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            } else {
+                // ---------- 某个群的代管列表 ----------
+                if (groupAdminList.isEmpty()) {
+                    Text(
+                        "本群暂无代管，点右上角 ＋ 添加",
+                        fontSize = 13.sp,
+                        color = colors.textSecondary
+                    )
+                }
+                groupAdminList.forEach { uin ->
+                    GlobalAdminRow(uin = uin, onDelete = { saveGroupAdmins(groupAdminList - uin) })
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = inputGroupUin,
-                onValueChange = { inputGroupUin = it },
-                singleLine = true,
-                label = { Text("群号") }
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = inputAdmins,
-                onValueChange = { inputAdmins = it },
-                singleLine = true,
-                label = { Text("代管QQ，多个用逗号分隔") }
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                "只对填写的群生效，不影响其他群",
-                fontSize = 12.sp,
-                color = colors.textSecondary
-            )
         }
     }
 
@@ -937,6 +1197,55 @@ fun ColdRainScreen(
         }
     }
 
+    if (showThinkingDialog) {
+        ColdRainGlassDialog(
+            title = "思考配置（全局）",
+            onDismiss = { showThinkingDialog = false },
+            confirmText = "完成",
+            dismissText = "关闭",
+            liquidGlass = true,
+            onConfirm = { showThinkingDialog = false }
+        ) {
+            val colors = QEdgeTheme.colors
+            SwitchItemColdRain(
+                title = "开启思考（全局）",
+                description = "关闭后所有群直接回答，速度更快；单群只可覆盖强度，开关跟随这里",
+                checked = aiThinking,
+                onCheckedChange = {
+                    aiThinking = it
+                    ColdRainConfig.setBoolean(ColdRainAi.CFG_THINKING, it)
+                }
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                "思考强度（全局）",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            ThinkingEffortBar(
+                selectedIndex = thinkingEffortIndex(aiThinkingEffort),
+                enabled = aiThinking,
+                dark = colors.isDark,
+                onSelect = { index ->
+                    val effort = THINKING_EFFORTS[index]
+                    if (effort != aiThinkingEffort) {
+                        aiThinkingEffort = effort
+                        ColdRainConfig.setString(ColdRainAi.CFG_THINKING_EFFORT, effort)
+                    }
+                }
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                if (aiThinking) "低 / 高 / 最高；单群可用 /think low|high|max 覆盖"
+                else "未开启思考时强度不可选",
+                fontSize = 11.sp,
+                color = colors.textSecondary
+            )
+        }
+    }
+
     if (showAiApiConfigDialog) {
         var urlInput by remember { mutableStateOf(aiApiUrl) }
         var keyInput by remember { mutableStateOf(aiApiKey) }
@@ -966,6 +1275,10 @@ fun ColdRainScreen(
                 showAiApiConfigDialog = false
             }
         ) {
+            // 弹窗一打开就在后台预热连接，用户点「获取列表」时直接命中已建好的连接
+            LaunchedEffect(Unit) {
+                warmUpApiConnection(urlInput.trim().ifEmpty { ColdRainAi.DEFAULT_API_URL })
+            }
             // 弹窗内容在弹窗自己的 QEdgeTheme 里，必须重新取色；
             // 直接用外层的 colors 会拿到背景图模式的 ForcedDarkColors，下拉就变黑了
             val colors = QEdgeTheme.colors
@@ -1125,6 +1438,74 @@ fun ColdRainScreen(
                         .heightIn(max = 120.dp)
                         .verticalScroll(rememberScrollState())
                 )
+            }
+        }
+    }
+
+    // 测试连通性：发一条用户自定义的消息，原样展示返回/报错，方便排查。
+    // 这里是一次性测试：不带工具、不写会话记忆，关闭弹窗内容即丢
+    if (showAiTestDialog) {
+        var testInput by remember { mutableStateOf("你好") }
+        var testSending by remember { mutableStateOf(false) }
+        var testReply by remember { mutableStateOf("") }
+        var testFailed by remember { mutableStateOf(false) }
+
+        val sendTest: () -> Unit = {
+            val prompt = testInput.trim()
+            if (prompt.isNotEmpty() && !testSending) {
+                testSending = true
+                testReply = ""
+                testFailed = false
+                scope.launch {
+                    val result = testAiChat(
+                        aiApiUrl.trim(), aiApiKey.trim(), aiModel.trim(), prompt
+                    )
+                    testSending = false
+                    testFailed = result.startsWith("失败")
+                    testReply = result
+                }
+            }
+        }
+
+        ColdRainGlassDialog(
+            title = "测试连通性",
+            onDismiss = { showAiTestDialog = false },
+            confirmText = "发送",
+            dismissText = "关闭",
+            confirmEnabled = !testSending && testInput.isNotBlank(),
+            onConfirm = sendTest
+        ) {
+            val colors = QEdgeTheme.colors
+            Text(
+                "接口：${aiApiUrl.trim().ifEmpty { ColdRainAi.DEFAULT_API_URL }}\n" +
+                    "模型：${aiModel.trim().ifEmpty { ColdRainAi.DEFAULT_MODEL }}\n" +
+                    "测试请求不带任何工具调用，结果只显示在本弹窗，关闭即清空",
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = testInput,
+                onValueChange = { testInput = it },
+                label = { Text("要发送的内容") },
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            if (testSending) {
+                Text("请求中，等待接口返回…", fontSize = 12.sp, color = colors.textSecondary)
+            } else if (testReply.isNotEmpty()) {
+                Text("返回结果", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                Spacer(modifier = Modifier.height(6.dp))
+                SelectionContainer {
+                    Text(
+                        testReply,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = if (testFailed) AccentRed else colors.textPrimary
+                    )
+                }
             }
         }
     }
@@ -1481,6 +1862,238 @@ fun ColdRainScreen(
         }
     }
 
+    if (showFwdMcpDialog) {
+        var enabledInput by remember { mutableStateOf(fwdMcpEnabled) }
+        var portInput by remember { mutableStateOf(fwdMcpPort.toString()) }
+        var tokenInput by remember { mutableStateOf(McpServer.configuredToken()) }
+        var notifyInput by remember { mutableStateOf(McpWindow.isNotifyEnabled()) }
+        var windowInput by remember { mutableStateOf(McpWindow.isWindowEnabled()) }
+        var errorText by remember { mutableStateOf("") }
+        var iconPath by remember { mutableStateOf(McpWindow.configuredIconPath()) }
+        var cropSource by remember { mutableStateOf<Bitmap?>(null) }
+        val hostContext = LocalContext.current
+        val launchIconPicker = me.lengyu.qedge.ui.pages.rememberSystemFilePicker("image/*") { uri ->
+            scope.launch {
+                val bitmap = withContext(Dispatchers.IO) { decodePickedImage(hostContext, uri) }
+                if (bitmap == null) {
+                    Toasts.toast("读取图片失败")
+                    return@launch
+                }
+                if (abs(bitmap.width - bitmap.height) <= 1) {
+                    val saved = withContext(Dispatchers.IO) { saveBallIcon(squareScale(bitmap, 256)) }
+                    if (saved != null) {
+                        iconPath = saved
+                        Toasts.toast("图标已设置")
+                    } else {
+                        Toasts.toast("保存图标失败")
+                    }
+                } else {
+                    cropSource = bitmap
+                }
+            }
+        }
+
+        ColdRainGlassDialog(
+            title = "正向 MCP 服务",
+            liquidGlass = true,
+            onDismiss = { showFwdMcpDialog = false },
+            confirmText = "保存",
+            onConfirm = {
+                val port = portInput.trim().toIntOrNull()
+                if (port == null || port < 1024 || port > 65535) {
+                    errorText = "端口要填 1024-65535 之间的数字"
+                } else {
+                    val token = tokenInput.trim()
+                    val icon = iconPath
+                    fwdMcpEnabled = enabledInput
+                    fwdMcpPort = port
+                    showFwdMcpDialog = false
+                    // 配置是整份 JSON 落盘，多次写会阻塞主线程，统一放到 IO 里做
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            ColdRainConfig.setBoolean(McpServer.CFG_ENABLED, enabledInput)
+                            ColdRainConfig.setInt(McpServer.CFG_PORT, port)
+                            ColdRainConfig.setString(McpServer.CFG_TOKEN, token)
+                            ColdRainConfig.setBoolean(McpWindow.CFG_NOTIFY, notifyInput)
+                            ColdRainConfig.setBoolean(McpWindow.CFG_WINDOW, windowInput)
+                            // 保活页的「悬浮球保活」是同一个开关，一起写，两处界面才同步
+                            KeepAliveHook.setBallEnabled(windowInput)
+                            ColdRainConfig.setString(McpWindow.CFG_ICON, icon)
+                            McpServer.getInstance().sync()
+                        }
+                    }
+                    if (windowInput && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                        !Settings.canDrawOverlays(hostContext)
+                    ) {
+                        Toasts.toast("给 QQ 开启「显示在其他应用上层」后悬浮窗才会出现")
+                        try {
+                            hostContext.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${hostContext.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        ) {
+            val colors = QEdgeTheme.colors
+            SwitchItemColdRain(
+                title = "启用正向 MCP",
+                description = "模块自己监听一个端口，把大肥鱼的工具接口暴露给外部应用；外部调用按主人身份执行",
+                checked = enabledInput,
+                onCheckedChange = { enabledInput = it }
+            )
+            SwitchItemColdRain(
+                title = "常驻通知保活",
+                description = "MCP 运行时常驻一条低优先级通知，被 QQ 清掉会自动补上",
+                checked = notifyInput,
+                onCheckedChange = { notifyInput = it }
+            )
+            SwitchItemColdRain(
+                title = "悬浮窗",
+                description = "把 MCP 悬浮球挂到屏幕上，切到别的应用也在；松手 3 秒自动贴边成小半圆，点一下弹出。和保活页的「悬浮球保活」是同一个开关",
+                checked = windowInput,
+                onCheckedChange = { windowInput = it }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val customPreview = remember(iconPath) {
+                        if (iconPath.isEmpty()) null
+                        else runCatching { BitmapFactory.decodeFile(iconPath) }.getOrNull()
+                    }
+                    if (customPreview != null) {
+                        Image(
+                            customPreview.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Image(
+                            painterResource(R.drawable.deepsleep),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "悬浮球图标",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        if (iconPath.isEmpty()) "默认图标" else "自定义图标",
+                        fontSize = 12.sp,
+                        color = colors.textSecondary
+                    )
+                }
+                TextButton(
+                    onClick = { launchIconPicker() }
+                ) {
+                    Text("选择", fontSize = 13.sp, color = AccentBlue)
+                }
+                if (iconPath.isNotEmpty()) {
+                    TextButton(onClick = { iconPath = "" }) {
+                        Text("恢复默认", fontSize = 13.sp, color = colors.textSecondary)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = portInput,
+                onValueChange = {
+                    portInput = it.filter { c -> c.isDigit() }.take(5)
+                    errorText = ""
+                },
+                singleLine = true,
+                label = { Text("端口（1024-65535）") }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = tokenInput,
+                onValueChange = {
+                    tokenInput = it
+                    errorText = ""
+                },
+                singleLine = true,
+                label = { Text("Token（可选，留空不鉴权）") }
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                "外部 AI 里新增 Streamable HTTP MCP，地址填（点一下复制）：",
+                fontSize = 12.sp,
+                color = colors.textSecondary
+            )
+            val previewPort = portInput.toIntOrNull() ?: McpServer.DEFAULT_PORT
+            val urls = remember(previewPort) { McpServer.addresses(previewPort) }
+            val clipboard = LocalContext.current.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            urls.forEach { url ->
+                Text(
+                    url,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = colors.textPrimary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("MCP 地址", url))
+                            Toasts.toast("已复制：$url")
+                        }
+                        .padding(vertical = 6.dp, horizontal = 4.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                "手机上的应用用 127.0.0.1 那条；电脑或别的设备连手机用局域网那条。" +
+                "填了 Token 时，请求头要带 Authorization: Bearer <Token>。",
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = colors.textSecondary
+            )
+            if (errorText.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(errorText, fontSize = 12.sp, color = AccentRed)
+            }
+        }
+
+        val source = cropSource
+        if (source != null) {
+            BallCropDialog(
+                source = source,
+                onDismiss = { cropSource = null },
+                onConfirm = { cropped ->
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) { saveBallIcon(cropped) }
+                        cropSource = null
+                        if (saved != null) {
+                            iconPath = saved
+                            Toasts.toast("图标已设置")
+                        } else {
+                            Toasts.toast("保存图标失败")
+                        }
+                    }
+                }
+            )
+        }
+    }
+
     if (showAiToolLogDialog) {
         var logFiles by remember { mutableStateOf(emptyList<String>()) }
         var logSelected by remember { mutableStateOf("") }
@@ -1590,37 +2203,182 @@ fun ColdRainScreen(
     }
 }
 
-/** 用当前填写的地址/Key/模型发一次最小请求，验证能不能连通 */
-private suspend fun testAiConnectivity(url: String, key: String, model: String): String =
+/** 思考强度三档（对应 low / high / max） */
+private val THINKING_EFFORTS = listOf("low", "high", "max")
+private val THINKING_LABELS = listOf("低", "高", "最高")
+
+// 弹窗内的强度条：容器色同时被库拿去当「选中滑块」的底色，
+// 而滑块是画在文字上层的，alpha 高了会把选中的蓝字糊成白色。
+// 所以这里必须保持低透明（真玻璃），不要跟弹窗面板一样厚。
+private val THINKING_BAR_CONTAINER_LIGHT = 0x40FFFFFF.toInt()
+private val THINKING_BAR_CONTAINER_DARK = 0x40141416.toInt()
+private val THINKING_BAR_ACCENT_LIGHT = 0xFF007AFF.toInt()
+private val THINKING_BAR_ACCENT_DARK = 0xFF0091FF.toInt()
+private val THINKING_BAR_CONTENT_LIGHT = 0xFF1D1D1F.toInt()
+private val THINKING_BAR_CONTENT_DARK = 0xFFF5F5F7.toInt()
+
+/** 与 GlassBackdropHost.applyTheme 一致：容器色、强调色、正文色，顺序不变。 */
+private fun applyThinkingTheme(tabs: LiquidBottomTabs, dark: Boolean) {
+    tabs.setContainerColor(if (dark) THINKING_BAR_CONTAINER_DARK else THINKING_BAR_CONTAINER_LIGHT)
+    tabs.setAccentColor(if (dark) THINKING_BAR_ACCENT_DARK else THINKING_BAR_ACCENT_LIGHT)
+    tabs.setContentColor(if (dark) THINKING_BAR_CONTENT_DARK else THINKING_BAR_CONTENT_LIGHT)
+}
+
+/** 与 GlassBackdropHost.applyTabColors 一致：选中项用强调色，其余用正文色。 */
+private fun applyThinkingTabColors(tabs: LiquidBottomTabs, dark: Boolean) {
+    val accent = if (dark) THINKING_BAR_ACCENT_DARK else THINKING_BAR_ACCENT_LIGHT
+    val content = if (dark) THINKING_BAR_CONTENT_DARK else THINKING_BAR_CONTENT_LIGHT
+    val selected = tabs.selectedIndex
+    for (i in 0 until tabs.tabCount) {
+        tabs.getTabAt(i)?.setGeneratedContentColor(if (i == selected) accent else content)
+    }
+    tabs.refreshCaptureTabs()
+}
+
+/** 关闭思考时整条置灰且不可点、不可拖。 */
+private fun applyThinkingEnabled(tabs: LiquidBottomTabs, enabled: Boolean) {
+    tabs.isEnabled = enabled
+    for (i in 0 until tabs.tabCount) {
+        tabs.getTabAt(i)?.isEnabled = enabled
+    }
+}
+
+/**
+ * 弹窗里的思考强度条：直接用模块底栏同款 LiquidBottomTabs，
+ * 弹簧跟手、松手回弹、按压光斑全部由库提供，这里不改任何参数。
+ *
+ * 弹窗是独立窗口：显式把宿主 Activity 窗口的录制结果给它当背景，
+ * 玻璃里是背后真实页面的虚化，同时不会与录制树形成 RenderNode 环。
+ */
+@Composable
+private fun ThinkingEffortBar(
+    selectedIndex: Int,
+    enabled: Boolean,
+    dark: Boolean,
+    onSelect: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    val hostDecor = remember(context) { context.findHostActivity()?.window?.decorView }
+    val currentDark = rememberUpdatedState(dark)
+    val currentSelected = rememberUpdatedState(selectedIndex)
+    val currentEnabled = rememberUpdatedState(enabled)
+    val currentOnSelect = rememberUpdatedState(onSelect)
+
+    AndroidView(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .alpha(if (enabled) 1f else 0.45f),
+        factory = { ctx ->
+            LiquidBottomTabs(ctx).apply {
+                setAdaptiveContentColorEnabled(false)
+                // 弹窗里按底栏 0.75 比例缩小
+                setBarHeightDp(48f, 42f)
+                THINKING_LABELS.forEach { label ->
+                    val tab = LiquidBottomTab(ctx)
+                    tab.setText(label)
+                    tab.setTextSizeSp(11f)
+                    addTab(tab)
+                }
+                setOnTabSelectedListener { view, index ->
+                    applyThinkingTabColors(view, currentDark.value)
+                    currentOnSelect.value(index)
+                }
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        applyThinkingTabColors(v as LiquidBottomTabs, currentDark.value)
+                    }
+
+                    override fun onViewDetachedFromWindow(v: View) {
+                    }
+                })
+                applyThinkingTheme(this, currentDark.value)
+                if (hostDecor != null) setBackdrop(ActivityBackdropManager.getBackdrop(hostDecor))
+                setSelectedIndex(currentSelected.value, false)
+                applyThinkingTabColors(this, currentDark.value)
+                applyThinkingEnabled(this, currentEnabled.value)
+            }
+        },
+        update = { tabs ->
+            applyThinkingTheme(tabs, dark)
+            applyThinkingTabColors(tabs, dark)
+            if (tabs.selectedIndex != selectedIndex) {
+                tabs.setSelectedIndex(selectedIndex, true)
+                applyThinkingTabColors(tabs, dark)
+            }
+            applyThinkingEnabled(tabs, enabled)
+        }
+    )
+}
+
+private fun thinkingEffortIndex(effort: String): Int = when (effort) {
+    "low" -> 0
+    "max" -> 2
+    else -> 1
+}
+
+/** 弹窗是独立窗口，玻璃要采样宿主 Activity 窗口的录制结果，先顺着 Context 找到 Activity */
+private fun Context.findHostActivity(): Activity? {
+    var ctx: Context? = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
+
+/**
+ * 连通性测试：把用户输入的文本直接发给模型，原样带回结果。
+ *
+ * 不带工具、不写会话记忆，只用于排查配置问题，所以失败信息尽量给全：
+ * HTTP 状态码 + 接口原始返回体，模型正常返回则给出正文。
+ */
+private suspend fun testAiChat(url: String, key: String, model: String, prompt: String): String =
     withContext(Dispatchers.IO) {
         if (url.isEmpty()) return@withContext "失败：API 地址为空"
         if (key.isEmpty()) return@withContext "失败：API Key 未填写"
+        val startedAt = System.currentTimeMillis()
         try {
             val conn = URL(url).openConnection() as HttpURLConnection
             try {
                 conn.requestMethod = "POST"
                 conn.doOutput = true
                 conn.connectTimeout = 15000
-                conn.readTimeout = 30000
+                conn.readTimeout = 120000
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("Authorization", "Bearer $key")
                 val body = JSONObject().apply {
                     put("model", model.ifEmpty { ColdRainAi.DEFAULT_MODEL })
                     put("messages", JSONArray().put(JSONObject().apply {
                         put("role", "user")
-                        put("content", "ping")
+                        put("content", prompt)
                     }))
                     put("stream", false)
-                    put("max_tokens", 1)
                 }.toString()
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
                 val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
                     ?.bufferedReader()?.use { it.readText() }.orEmpty()
-                if (code in 200..299) {
-                    "连接成功（HTTP $code）"
+                val cost = System.currentTimeMillis() - startedAt
+                if (code !in 200..299) {
+                    return@withContext "失败：HTTP $code（${cost}ms）\n" +
+                        clipForDialog(text.ifEmpty { "(接口没有返回内容)" })
+                }
+                // 正常返回优先给正文；解析不出 content 就整段原始响应，方便排查兼容性问题
+                val content = try {
+                    JSONObject(text).optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content")
+                        .orEmpty()
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (content.isNotBlank()) {
+                    "HTTP $code（${cost}ms）\n$content"
                 } else {
-                    "失败：HTTP $code " + text.replace("\n", " ").take(120)
+                    "HTTP $code（${cost}ms），没有解析到 content，以下是接口原始返回：\n" +
+                        clipForDialog(text.ifEmpty { "(空响应)" })
                 }
             } finally {
                 conn.disconnect()
@@ -1629,6 +2387,10 @@ private suspend fun testAiConnectivity(url: String, key: String, model: String):
             "失败：" + (e.message ?: e.javaClass.simpleName)
         }
     }
+
+/** 弹窗里贴原始报文时截断，避免异常返回撑爆界面 */
+private fun clipForDialog(text: String, max: Int = 4000): String =
+    if (text.length <= max) text else text.take(max) + "\n…（已截断，共 ${text.length} 字符）"
 
 /** 取模型列表用的地址：去掉末尾的 /chat/completions，换成 /models */
 private fun modelsEndpoint(url: String): String {
@@ -1641,15 +2403,39 @@ private fun modelsEndpoint(url: String): String {
     return "$root/models"
 }
 
+/**
+ * 预热到 API 的 TCP/TLS 连接。
+ *
+ * DNS 常返回多个 IP，若第一个 IP 不可达，HttpURLConnection 会一直等到 connectTimeout 才换下一个，
+ * 表现出来就是「点了按钮过了很久才看到请求」。提前在后台探一次，把可用连接留在连接池里。
+ */
+private suspend fun warmUpApiConnection(url: String) = withContext(Dispatchers.IO) {
+    try {
+        val endpoint = modelsEndpoint(url)
+        val conn = URL(endpoint).openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 4000
+        conn.readTimeout = 4000
+        try {
+            conn.inputStream?.close()
+        } catch (_: Throwable) {
+            try { conn.errorStream?.close() } catch (_: Throwable) {}
+        }
+        // 不能 disconnect：会把刚建好的连接一起关掉
+    } catch (_: Throwable) {
+    }
+}
+
 /** GET /models 读取可用模型，返回 (模型列表, 错误信息) */
 private suspend fun fetchModelList(url: String, key: String): Pair<List<String>, String> =
     withContext(Dispatchers.IO) {
         if (key.isEmpty()) return@withContext Pair(emptyList(), "API Key 未填写")
         try {
-            val conn = URL(modelsEndpoint(url)).openConnection() as HttpURLConnection
+            val endpoint = modelsEndpoint(url)
+            val conn = URL(endpoint).openConnection() as HttpURLConnection
             try {
                 conn.requestMethod = "GET"
-                conn.connectTimeout = 15000
+                conn.connectTimeout = 6000
                 conn.readTimeout = 30000
                 conn.setRequestProperty("Authorization", "Bearer $key")
                 val code = conn.responseCode
@@ -1700,7 +2486,7 @@ private suspend fun fetchBalance(url: String, key: String): Pair<String, Boolean
                 val conn = URL(endpoint).openConnection() as HttpURLConnection
                 try {
                     conn.requestMethod = "GET"
-                    conn.connectTimeout = 8000
+                    conn.connectTimeout = 3000
                     conn.readTimeout = 10000
                     conn.setRequestProperty("Authorization", "Bearer $key")
                     val code = conn.responseCode
@@ -1788,10 +2574,22 @@ private fun ColdRainGlassDialog(
     confirmText: String = "确定",
     dismissText: String = "取消",
     confirmEnabled: Boolean = true,
+    liquidGlass: Boolean = false,
+    /** 底部按钮区；纯即时保存的弹窗可以关掉 */
+    showFooter: Boolean = true,
+    /** 标题行左侧的按钮（例如子页面的返回键，在滑动区域外） */
+    headerLeading: (@Composable () -> Unit)? = null,
+    /** 标题行右侧的按钮（在滑动区域外） */
+    headerAction: (@Composable () -> Unit)? = null,
+    /** 滑动区域上方的固定内容（例如添加输入框） */
+    topContent: (@Composable () -> Unit)? = null,
+    /** 外部托管滚动状态：弹窗内换页时用来记住各页的滚动位置 */
+    contentScrollState: ScrollState? = null,
     onConfirm: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(22.dp)
+    val defaultScrollState = rememberScrollState()
     // 固定高度 + 内部滑动：弹窗窗口尺寸不随内容增减变化，避免每次操作整块玻璃重排闪一下
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val dialogHeight = (screenHeight * 0.62f).coerceIn(280.dp, 480.dp)
@@ -1802,44 +2600,258 @@ private fun ColdRainGlassDialog(
         QEdgeTheme(darkTheme = resolveDarkTheme()) {
             val colors = QEdgeTheme.colors
             val dark = colors.isDark
+            val context = LocalContext.current
+            // 弹窗是单独窗口，若让玻璃在弹窗窗口内自动录制，只会采到弹窗自己（自己的文字会被再模糊一遍）；
+            // 直接借用宿主 Activity 窗口的共享录制结果，玻璃里才是背后真实页面的虚化。
+            val hostDecor = remember(context) { context.findHostActivity()?.window?.decorView }
+            val useLiquid = liquidGlass && hostDecor != null
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.92f)
                     .height(dialogHeight)
-                    .glassDialogSurface(shape)
+                    .then(if (useLiquid) Modifier else Modifier.glassDialogSurface(shape))
             ) {
+                if (useLiquid) {
+                    val surfaceColor = if (dark) 0xA6141416.toInt() else 0xB3FFFFFF.toInt()
+                    AndroidView(
+                        modifier = Modifier.matchParentSize(),
+                        factory = { ctx ->
+                            val density = ctx.resources.displayMetrics.density
+                            LiquidGlassView(ctx).apply {
+                                setCornerRadiusDp(22f)
+                                setEffects(LiquidGlassView.Effects { scope ->
+                                    scope.vibrancy()
+                                    scope.blur(8f * density)
+                                    scope.lens(24f * density, 20f * density)
+                                })
+                                setSurfaceColor(surfaceColor)
+                                setHighlight(Highlight.DEFAULT)
+                                setShadow(Shadow.DEFAULT)
+                                setBackdrop(ActivityBackdropManager.getBackdrop(hostDecor))
+                            }
+                        },
+                        update = { view ->
+                            view.setSurfaceColor(surfaceColor)
+                            if (view.getBackdrop() == null) {
+                                view.setBackdrop(ActivityBackdropManager.getBackdrop(hostDecor))
+                            }
+                        }
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 20.dp, vertical = 18.dp)
                 ) {
-                    Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        headerLeading?.invoke()
+                        Text(
+                            title,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        headerAction?.invoke()
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
+                    topContent?.invoke()
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(contentScrollState ?: defaultScrollState)
                     ) {
                         content()
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(onClick = onDismiss) {
-                            Text(dismissText, color = colors.textSecondary)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        TextButton(onClick = onConfirm, enabled = confirmEnabled) {
-                            Text(confirmText, color = if (confirmEnabled) AccentBlue else colors.textSecondary)
+                    if (showFooter) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = onDismiss) {
+                                Text(dismissText, color = colors.textSecondary)
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            TextButton(onClick = onConfirm, enabled = confirmEnabled) {
+                                Text(confirmText, color = if (confirmEnabled) AccentBlue else colors.textSecondary)
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+/** 逗号/顿号/分号/空白分隔的代管号串 */
+private fun parseAdminList(raw: String): List<String> =
+    raw.split(Regex("[,，、;；\\s]+"))
+        .map { it.trim() }
+        .filter { it.matches(Regex("\\d{5,11}")) }
+        .distinct()
+
+private val adminAvatarCache = HashMap<String, ImageBitmap>()
+private val adminNickCache = HashMap<String, String>()
+
+/** 代管列表行：头像 + 昵称 + 右侧红色删除 */
+@Composable
+private fun GlobalAdminRow(uin: String, onDelete: () -> Unit) {
+    val colors = QEdgeTheme.colors
+    val nick = rememberAdminNick(uin)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (colors.isDark) Color.White.copy(alpha = 0.08f)
+                else Color.Black.copy(alpha = 0.04f)
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AdminAvatar(uin)
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                nick,
+                fontSize = 14.sp,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(uin, fontSize = 11.sp, color = colors.textSecondary)
+        }
+        TextButton(onClick = onDelete) {
+            Text("删除", color = AccentRed)
+        }
+    }
+}
+
+@Composable
+private fun AdminAvatar(uin: String) {
+    val cached = synchronized(adminAvatarCache) { adminAvatarCache[uin] }
+    val bitmap by produceState(initialValue = cached, uin) {
+        if (value != null) return@produceState
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val connection = URL("https://q2.qlogo.cn/headimg_dl?dst_uin=$uin&spec=640").openConnection()
+                connection.connectTimeout = 8000
+                connection.readTimeout = 8000
+                BitmapFactory.decodeStream(connection.getInputStream())?.asImageBitmap()
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            synchronized(adminAvatarCache) { adminAvatarCache[uin] = loaded }
+            value = loaded
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center
+    ) {
+        val image = bitmap
+        if (image != null) {
+            Image(
+                bitmap = image,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Text(uin.take(2), fontSize = 12.sp, color = Color.White)
+        }
+    }
+}
+
+/** 代管人数小胶囊：非 0 高亮，0 显示「无」 */
+@Composable
+private fun AdminCountBadge(count: Int) {
+    val colors = QEdgeTheme.colors
+    val tint = if (count > 0) AccentBlue else colors.textSecondary
+    Text(
+        text = if (count > 0) "$count 人" else "无",
+        fontSize = 10.sp,
+        color = tint,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(tint.copy(alpha = 0.14f))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    )
+}
+
+/** 群头像：https://p.qlogo.cn/gh/群号/群号/640 */
+private val groupAvatarCache = HashMap<String, ImageBitmap>()
+
+@Composable
+private fun GroupAvatar(groupUin: String) {
+    val cached = synchronized(groupAvatarCache) { groupAvatarCache[groupUin] }
+    val bitmap by produceState(initialValue = cached, groupUin) {
+        if (value != null) return@produceState
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val url = "https://p.qlogo.cn/gh/$groupUin/$groupUin/640"
+                val connection = URL(url).openConnection()
+                connection.connectTimeout = 8000
+                connection.readTimeout = 8000
+                BitmapFactory.decodeStream(connection.getInputStream())?.asImageBitmap()
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            synchronized(groupAvatarCache) { groupAvatarCache[groupUin] = loaded }
+            value = loaded
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center
+    ) {
+        val image = bitmap
+        if (image != null) {
+            Image(
+                bitmap = image,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Text("群", fontSize = 12.sp, color = Color.White)
+        }
+    }
+}
+
+/** 昵称走 ExtraTool.getCard(uin)，取不到就回落到 QQ 号 */
+@Composable
+private fun rememberAdminNick(uin: String): String {
+    val cached = synchronized(adminNickCache) { adminNickCache[uin] }
+    val nick by produceState(initialValue = cached ?: uin, uin) {
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val card = ExtraTool.getCard(uin) ?: return@runCatching uin
+                val field = card.javaClass.getField("strNick")
+                (field.get(card) as? String)?.takeIf { it.isNotBlank() } ?: uin
+            }.getOrDefault(uin)
+        }
+        if (loaded != uin) {
+            synchronized(adminNickCache) { adminNickCache[uin] = loaded }
+        }
+        value = loaded
+    }
+    return nick
 }
 
 @Composable
@@ -1856,11 +2868,7 @@ private fun FeatureSwitchItemColdRain(
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(
-                    if (checked) colors.accentBlue.copy(alpha = 0.1f)
-                    else colors.cardBackground
-                ),
+                .clip(RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -2385,6 +3393,157 @@ private fun VoiceCover(
             )
         }
     }
+}
+
+/** 悬浮球图标裁剪：圆形预览里拖动图片，确认后输出正方形图标 */
+@Composable
+private fun BallCropDialog(
+    source: Bitmap,
+    onDismiss: () -> Unit,
+    onConfirm: (Bitmap) -> Unit
+) {
+    val colors = QEdgeTheme.colors
+    val imageBitmap = remember(source) { source.asImageBitmap() }
+    val boxDp = 240.dp
+    val boxPx = with(LocalDensity.current) { boxDp.toPx() }
+    val srcW = source.width.toFloat()
+    val srcH = source.height.toFloat()
+    val coverScale = max(boxPx / srcW, boxPx / srcH)
+    val maxZoom = 5f
+    var zoom by remember(source) { mutableStateOf(1f) }
+    var offset by remember(source) {
+        mutableStateOf(Offset(-(srcW * coverScale - boxPx) / 2f, -(srcH * coverScale - boxPx) / 2f))
+    }
+
+    fun scaledW(z: Float) = srcW * coverScale * z
+    fun scaledH(z: Float) = srcH * coverScale * z
+    fun clampOffset(off: Offset, z: Float): Offset {
+        val overX = (scaledW(z) - boxPx).coerceAtLeast(0f)
+        val overY = (scaledH(z) - boxPx).coerceAtLeast(0f)
+        return Offset(off.x.coerceIn(-overX, 0f), off.y.coerceIn(-overY, 0f))
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                // 平板适配：宽度上限 DialogMaxWidth，手机仍是 0.88 屏宽
+                .dialogWidth(0.88f)
+                .glassDialogSurface(RoundedCornerShape(22.dp))
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("裁剪悬浮球图标", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "单指拖动、双指缩放；方形框内是保留区域，悬浮球会以圆形显示",
+                fontSize = 12.sp,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Canvas(
+                modifier = Modifier
+                    .size(boxDp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black)
+                    .border(1.dp, Color(0x662E9BFF), RoundedCornerShape(10.dp))
+                    .pointerInput(source) {
+                        detectTransformGestures { centroid, pan, zoomChange, _ ->
+                            val newZoom = (zoom * zoomChange).coerceIn(1f, maxZoom)
+                            val oldW = scaledW(zoom)
+                            val oldH = scaledH(zoom)
+                            val newW = scaledW(newZoom)
+                            val newH = scaledH(newZoom)
+                            // 以手势中心为锚点缩放，再叠加平移
+                            val nx = centroid.x - ((centroid.x - offset.x) / oldW) * newW + pan.x
+                            val ny = centroid.y - ((centroid.y - offset.y) / oldH) * newH + pan.y
+                            zoom = newZoom
+                            offset = clampOffset(Offset(nx, ny), newZoom)
+                        }
+                    }
+            ) {
+                if (size.width <= 0f) return@Canvas
+                drawImage(
+                    image = imageBitmap,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(source.width, source.height),
+                    dstOffset = IntOffset(offset.x.roundToInt(), offset.y.roundToInt()),
+                    dstSize = IntSize(scaledW(zoom).roundToInt(), scaledH(zoom).roundToInt()),
+                    filterQuality = FilterQuality.Medium
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                TextButton(
+                    onClick = {
+                        zoom = 1f
+                        offset = Offset(
+                            -(srcW * coverScale - boxPx) / 2f,
+                            -(srcH * coverScale - boxPx) / 2f
+                        )
+                    }
+                ) {
+                    Text("重置", color = colors.textSecondary)
+                }
+                Row {
+                    TextButton(onClick = onDismiss) {
+                        Text("取消", color = colors.textSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = {
+                            val effScale = coverScale * zoom
+                            val side = (boxPx / effScale).roundToInt()
+                                .coerceIn(1, min(source.width, source.height))
+                            val x = (-offset.x / effScale).roundToInt().coerceIn(0, source.width - side)
+                            val y = (-offset.y / effScale).roundToInt().coerceIn(0, source.height - side)
+                            val square = Bitmap.createBitmap(source, x, y, side, side)
+                            onConfirm(Bitmap.createScaledBitmap(square, 256, 256, true))
+                        }
+                    ) {
+                        Text("使用", color = AccentBlue)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 读取相册选中的图片（限制最大 1024，避免大图占内存） */
+private fun decodePickedImage(context: Context, uri: Uri): Bitmap? = try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= 1024 && bounds.outHeight / (sample * 2) >= 1024) {
+        sample *= 2
+    }
+    context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+} catch (_: Throwable) {
+    null
+}
+
+/** 居中裁成正方形并缩放到指定边长 */
+private fun squareScale(bitmap: Bitmap, size: Int): Bitmap {
+    val side = min(bitmap.width, bitmap.height)
+    val x = (bitmap.width - side) / 2
+    val y = (bitmap.height - side) / 2
+    val square = Bitmap.createBitmap(bitmap, x, y, side, side)
+    return Bitmap.createScaledBitmap(square, size, size, true)
+}
+
+/** 保存悬浮球图标到模块数据目录，返回绝对路径 */
+private fun saveBallIcon(bitmap: Bitmap): String? = try {
+    val dir = File(HostInfo.getModuleDataPath(), "data").apply { mkdirs() }
+    val file = File(dir, "mcp_ball_icon_${System.currentTimeMillis()}.png")
+    FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    file.absolutePath
+} catch (_: Throwable) {
+    null
 }
 
 private fun decodeVoiceCover(path: String): android.graphics.Bitmap? {

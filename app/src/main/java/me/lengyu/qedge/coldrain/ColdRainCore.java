@@ -28,11 +28,13 @@ import me.lengyu.qedge.coldrain.features.VideoParseFeature;
 import me.lengyu.qedge.coldrain.features.MusicMenuFeature;
 import me.lengyu.qedge.coldrain.features.ImageFeature;
 import me.lengyu.qedge.coldrain.features.WeatherFeature;
+import me.lengyu.qedge.utils.HostInfo;
 import me.lengyu.qedge.coldrain.features.HourlyChimeFeature;
 import me.lengyu.qedge.coldrain.features.TitleFeature;
 import me.lengyu.qedge.coldrain.features.LikeFeature;
 import me.lengyu.qedge.coldrain.features.AutoAdminFeature;
 import me.lengyu.qedge.coldrain.features.AtFeature;
+import me.lengyu.qedge.coldrain.features.AdminManageFeature;
 import me.lengyu.qedge.coldrain.features.AvatarMenuFeature;
 import me.lengyu.qedge.coldrain.features.BlackWhiteListFeature;
 import me.lengyu.qedge.hook.api.OnReceiveMsg;
@@ -63,12 +65,25 @@ public class ColdRainCore {
     /** 配置读写共用锁：loadConfig/saveConfig 与所有 get/set 都走它，避免多进程/多线程读到半截内容 */
     private final Object configLock = new Object();
 
+    /** 配置落盘线程：内存改完立即返回，写盘后台串行执行，避免主线程卡顿 */
+    private final java.util.concurrent.ExecutorService saveExecutor =
+        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "ColdRainConfigSaver");
+            t.setDaemon(true);
+            return t;
+        });
+    /** 内存中是否有尚未落盘的改动 */
+    private boolean pendingSave = false;
+    /** 是否已有一个落盘任务在排队 */
+    private boolean saveScheduled = false;
+
     private final Map<String, ColdRainFeature> features = new HashMap<>();
 
     private static final String[] PERSONAL_FEATURES = {
         "feature_status",
         "feature_group_manager",
-        "feature_at"
+        "feature_at",
+        "feature_admin_manage"
     };
 
     /** 仅群聊可用的功能，好友聊天不适用 */
@@ -99,8 +114,27 @@ public class ColdRainCore {
 
     private ColdRainCore() {}
 
+    /**
+     * 是否允许在当前进程初始化冷雨。
+     * 宿主主进程（包名 == 进程名）和模块自身 APK 进程放行；
+     * 宿主的 :MSF / :tool / :peak 等子进程不初始化，避免多份内存配置互相覆盖。
+     */
+    private static boolean shouldInitInThisProcess() {
+        String pkg = HostInfo.packageName;
+        String proc = HostInfo.processName;
+        // 进程信息未就绪（例如模块自身 APK 进程）：放行，避免主进程被误拦
+        if (pkg == null || pkg.isEmpty()) return true;
+        // 非宿主包（模块自身进程）：放行
+        if (!HostInfo.PACKAGE_NAME_QQ.equals(pkg) && !HostInfo.PACKAGE_NAME_TIM.equals(pkg)) return true;
+        if (proc == null || proc.isEmpty()) return true;
+        return pkg.equals(proc);
+    }
+
     public void init(Context ctx) {
         if (initialized) return;
+        // 只在宿主主进程 / 模块自身进程初始化：QQ 的 :MSF、:tool、:peak 等子进程若各持一份
+        // 内存配置并整份落盘，页面关掉的开关会被其它进程的旧快照覆盖回开，表现为「关了还能用」
+        if (!shouldInitInThisProcess()) return;
         this.context = ctx.getApplicationContext();
         
         initConfigFile();
@@ -192,25 +226,55 @@ public class ColdRainCore {
     }
 
     private void saveConfig() {
+        // 未初始化的进程（QQ 子进程）不写配置，避免空指针和多份内存快照互相覆盖
+        if (configFile == null) return;
         synchronized (configLock) {
-            // 先写临时文件再原子重命名，避免其他进程读到被截断的半截 JSON
-            File tmpFile = new File(configFile.getParentFile(), configFile.getName() + ".tmp");
-            try (FileWriter writer = new FileWriter(tmpFile)) {
-                writer.write(configData.toString(4));
-                writer.flush();
+            pendingSave = true;
+            if (saveScheduled) return;
+            saveScheduled = true;
+        }
+        saveExecutor.execute(this::flushConfig);
+    }
+
+    /** 后台落盘：锁内只取快照，磁盘 IO 不持锁，避免阻塞读配置的线程 */
+    private void flushConfig() {
+        String json;
+        synchronized (configLock) {
+            saveScheduled = false;
+            if (!pendingSave) return;
+            pendingSave = false;
+            if (configFile == null) return;
+            try {
+                json = configData.toString(4);
             } catch (Exception e) {
-                LogUtils.e(TAG, "saveConfig error: " + e.getMessage());
-                tmpFile.delete();
+                LogUtils.e(TAG, "saveConfig serialize error: " + e.getMessage());
                 return;
             }
-            if (!tmpFile.renameTo(configFile)) {
-                LogUtils.e(TAG, "saveConfig rename error");
-                tmpFile.delete();
-                return;
-            }
+        }
+        // 先写临时文件再原子重命名，避免其他进程读到被截断的半截 JSON
+        File tmpFile = new File(configFile.getParentFile(), configFile.getName() + ".tmp");
+        try (FileWriter writer = new FileWriter(tmpFile)) {
+            writer.write(json);
+            writer.flush();
+        } catch (Exception e) {
+            LogUtils.e(TAG, "saveConfig error: " + e.getMessage());
+            tmpFile.delete();
+            return;
+        }
+        if (!tmpFile.renameTo(configFile)) {
+            LogUtils.e(TAG, "saveConfig rename error");
+            tmpFile.delete();
+            return;
+        }
+        synchronized (configLock) {
             // 同步更新时间戳，避免自己的写入被 checkAndReloadIfModified 判为“外部修改”而立刻重读
             lastFileModified = configFile.lastModified();
         }
+    }
+
+    /** 立即同步落盘（页面退出等关键时机调用，避免进程被杀丢配置） */
+    public void flushNow() {
+        flushConfig();
     }
 
     private boolean getBoolean(String key, boolean defaultValue) {
@@ -465,6 +529,7 @@ public class ColdRainCore {
         features.put("feature_autoadmin", new AutoAdminFeature());
         features.put("feature_avatar_menu", new AvatarMenuFeature());
         features.put("feature_at", new AtFeature());
+        features.put("feature_admin_manage", new AdminManageFeature());
     }
 
     private void setupMessageListener() {
@@ -628,6 +693,10 @@ public class ColdRainCore {
             text.equals("艾特处理") ||
             text.equals("群管菜单") ||
             text.equals("提示系统") ||
+            text.equals("进群欢迎") ||
+            text.equals("退群提示") ||
+            text.startsWith("设置进群欢迎") ||
+            text.startsWith("设置退群提示") ||
             text.equals("违禁系统") ||
             text.equals("冷雨菜单") ||
             text.equals("菜单");
@@ -648,6 +717,8 @@ public class ColdRainCore {
     }
 
     public boolean isGroupFeatureEnabled(String featureKey, String groupUin) {
+        // 页面层的「功能开关」是主开关：没开时，群级开关一律不生效
+        if (!isFeatureEnabled(featureKey)) return false;
         return getBoolean("group_" + featureKey + "_" + groupUin, false);
     }
 
@@ -707,7 +778,12 @@ public class ColdRainCore {
                 break;
             }
         }
-        reply(msgData, (enable ? "已开启" : "已关闭") + (msgData.type == 2 ? "本群" : "好友") + featureName);
+        String tip = "";
+        // 页面层「功能开关」是主开关：没开时，本群开启也不会触发
+        if (enable && !isFeatureEnabled(featureKey)) {
+            tip = "（页面「" + featureName + "」总开关未开启，暂不会触发）";
+        }
+        reply(msgData, (enable ? "已开启" : "已关闭") + (msgData.type == 2 ? "本群" : "好友") + featureName + tip);
     }
 
     public boolean isInitialized() {
@@ -726,6 +802,10 @@ public class ColdRainCore {
     private void checkAndReloadIfModified() {
         synchronized (configLock) {
             if (configFile == null) {
+                return;
+            }
+            // 有未落盘/正在落盘的改动时，内存才是最新数据，不能被磁盘旧内容覆盖
+            if (pendingSave || saveScheduled) {
                 return;
             }
             if (configFile.exists() && configFile.lastModified() > lastFileModified) {

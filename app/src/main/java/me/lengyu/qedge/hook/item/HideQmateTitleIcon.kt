@@ -4,7 +4,7 @@ import android.widget.ImageView
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -104,6 +104,7 @@ object HideQmateTitleIcon : BaseSwitchHookItem(), DexKitTask {
     )
 
     override fun onInit(): Boolean {
+        if (!HostInfo.isQQ) return false
         if (!isSupported()) {
             LogUtils.i(TAG, "QQ ${HostInfo.versionName} 低于 9.3.30，跳过")
             return false
@@ -148,13 +149,13 @@ object HideQmateTitleIcon : BaseSwitchHookItem(), DexKitTask {
                 return
             }
             showMethods.forEach { method ->
-                HookUtils.hookBefore(method) { param ->
+                method.hookBefore { param ->
                     if (!enabled) return@hookBefore
                     param.result = null
                 }
             }
             applyMethods.forEach { method ->
-                HookUtils.hookBefore(method) { param ->
+                method.hookBefore { param ->
                     if (!enabled) return@hookBefore
                     param.result = null
                 }
@@ -180,9 +181,7 @@ object HideQmateTitleIcon : BaseSwitchHookItem(), DexKitTask {
         try {
             val clazz = requireClass(KEY_RIGHT3_DATA)
             // (showRedDot, visiable, src, type, isSelectedMode, clickAction)
-            HookUtils.hookAllConstructors(
-                clazz,
-                { param ->
+            clazz.hookAllConstructors({ param ->
                     if (!enabled) return@hookAllConstructors
                     val args = param.args ?: return@hookAllConstructors
                     if (args.size < 4) return@hookAllConstructors

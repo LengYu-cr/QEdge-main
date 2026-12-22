@@ -208,6 +208,16 @@ public final class ActivityBackdropManager {
     }
 
     /** 最外层 LiquidGlassOverlay 祖先（即应被 portal 的顶层 overlay）；无则返回 null。 */
+    private static boolean isDescendantOf(View view, View ancestor) {
+        if (view == null || ancestor == null) return false;
+        ViewParent p = view.getParent();
+        while (p instanceof View) {
+            if (p == ancestor) return true;
+            p = p.getParent();
+        }
+        return false;
+    }
+
     private static View findTopLevelLiquidOverlay(View view, View root) {
         if (view == null) return null;
         View top = view instanceof LiquidGlassOverlay ? view : null;
@@ -627,10 +637,15 @@ public final class ActivityBackdropManager {
             // （root.draw → holder → tabs → glass）仍包含本 glass，此时再把 backdropNode 写入
             // glass 的 displayList 会形成 RenderNode 环，RenderThread prepareTreeImpl 无限递归 → SIGSEGV。
             // 未就绪则跳过本帧 backdrop 绘制并触发 portal，portal 完成后自动恢复。
-            View topOverlay = findTopLevelLiquidOverlay(owner, entry.root);
-            if (topOverlay != null && !(topOverlay.getParent() instanceof PortalHost)) {
-                entry.registerPortalCandidate(topOverlay);
-                return;
+            // 只在 owner 属于被录制树时才需要防环：真正会成环的是录制场景里包含本 glass。
+            // 弹窗等独立窗口里的 glass 引用本窗口的共享录制结果（背景虚化）时，
+            // owner 根本不在 entry.root 之内，不会成环，直接绘制即可。
+            if (isDescendantOf(owner, entry.root)) {
+                View topOverlay = findTopLevelLiquidOverlay(owner, entry.root);
+                if (topOverlay != null && !(topOverlay.getParent() instanceof PortalHost)) {
+                    entry.registerPortalCandidate(topOverlay);
+                    return;
+                }
             }
 
             int[] ownerLocation = new int[2];

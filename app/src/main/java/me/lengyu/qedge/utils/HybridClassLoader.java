@@ -13,16 +13,31 @@ public class HybridClassLoader extends ClassLoader {
     private static ClassLoader sLoaderParentClassLoader;
     private static ClassLoader sHostClassLoader;
 
+    /** 当前线程正在查找的类名：同一线程对同一个类重入只可能是 loader 成环，直接抛出而不是继续递归 */
+    private static final ThreadLocal<String> sLookingUp = new ThreadLocal<>();
+
     private HybridClassLoader() {
         super(sBootClassLoader);
     }
 
     public static void setLoaderParentClassLoader(ClassLoader loaderClassLoader) {
-        if (loaderClassLoader == HybridClassLoader.class.getClassLoader()) {
-            sLoaderParentClassLoader = null;
-        } else {
-            sLoaderParentClassLoader = loaderClassLoader;
+        // 回退 loader 绝不能是模块自身 loader、HybridClassLoader 自己或以它为祖先的 loader，
+        // 否则查不到的类会在 findClass 里自己调自己，直到主线程卡死在 QQ 启动页
+        if (loaderClassLoader == HybridClassLoader.class.getClassLoader()
+                || loaderClassLoader == INSTANCE
+                || hasAncestor(loaderClassLoader, INSTANCE)) {
+            return;
         }
+        sLoaderParentClassLoader = loaderClassLoader;
+    }
+
+    private static boolean hasAncestor(ClassLoader loader, ClassLoader target) {
+        ClassLoader current = loader;
+        while (current != null) {
+            if (current == target) return true;
+            current = current.getParent();
+        }
+        return false;
     }
 
     public static void setHostClassLoader(ClassLoader hostClassLoader) {
@@ -64,6 +79,18 @@ public class HybridClassLoader extends ClassLoader {
 
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
+        if (name.equals(sLookingUp.get())) {
+            throw new ClassNotFoundException(name);
+        }
+        sLookingUp.set(name);
+        try {
+            return findClassInternal(name);
+        } finally {
+            sLookingUp.remove();
+        }
+    }
+
+    private Class<?> findClassInternal(String name) throws ClassNotFoundException {
         try {
             return sBootClassLoader.loadClass(name);
         } catch (ClassNotFoundException ignored) {

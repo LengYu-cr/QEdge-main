@@ -44,7 +44,7 @@ public final class VideoParseTool {
             || text.contains("https://qishui.douyin.com/s/")
             || text.contains("https://www.douyin.com/user/")
             || text.contains("https://v.kuaishou.com/")
-            || text.contains("https://b23.tv/")
+            || isBiliLink(text)
             || text.contains("https://pd.qq.com/s/")
             || text.contains("https://mp.weixin.qq.com/s/")
             || text.contains("https://s.viviv.com/")
@@ -55,6 +55,33 @@ public final class VideoParseTool {
     private static boolean isXhsLink(String text) {
         return text.contains("xhslink.cn") || text.contains("xhslink.com")
             || text.contains("xiaohongshu.com") || text.contains("xhs.link");
+    }
+
+    /** 哔哩哔哩：短链 b23.tv / bili2233.cn，以及视频 /video/、图文 /opus/、合集 /list/ 链接 */
+    private static boolean isBiliLink(String text) {
+        return text.contains("b23.tv/") || text.contains("bili2233.")
+            || text.contains("bilibili.com/video/") || text.contains("bilibili.com/opus/")
+            || text.contains("bilibili.com/list/");
+    }
+
+    /** 短链需要跟随 302 拿到完整链接；已是完整链接则原样返回 */
+    private static String resolveBiliUrl(String urlStr) {
+        String current = urlStr;
+        for (int i = 0; i < 5; i++) {
+            if (current.contains("bilibili.com/video/") || current.contains("bilibili.com/opus/")
+                || current.contains("bilibili.com/list/")) {
+                return current;
+            }
+            String redirect = fetchRedirectUrl(current);
+            if (redirect == null || redirect.isEmpty()) return current;
+            try {
+                redirect = new URL(new URL(current), redirect).toString();
+            } catch (Exception ignored) {
+            }
+            if (redirect.equals(current)) return current;
+            current = redirect;
+        }
+        return current;
     }
 
     /** 解析链接；不支持的链接返回 null，解析失败抛异常 */
@@ -68,7 +95,7 @@ public final class VideoParseTool {
             r = parseDouyin(link);
         } else if (text.contains("https://v.kuaishou.com/")) {
             r = parseKuaishou(link);
-        } else if (text.contains("https://b23.tv/")) {
+        } else if (isBiliLink(text)) {
             r = parseBilibili(link);
         } else if (text.contains("https://pd.qq.com/s/")) {
             r = parsePdjx(link);
@@ -196,7 +223,8 @@ public final class VideoParseTool {
     }
 
     private static Result parseBilibili(String link) throws Exception {
-        JSONObject json = request("https://v.yuafeng.cn/api/blilibli_jx?url=" + urlEncode(fetchRedirectUrl(link)));
+        JSONObject json = request("https://v.yuafeng.cn/api/blilibli_jx?url="
+            + urlEncode(resolveBiliUrl(link)));
         JSONObject data = dataOf(json);
         String type = json.optString("type", "");
         Result r = new Result();
@@ -205,16 +233,30 @@ public final class VideoParseTool {
         JSONObject author = json.optJSONObject("author");
         r.author = author != null ? author.optString("name", "未知") : "未知";
         r.stats = data.optString("publish_time", "");
-        if ("图集".equals(type)) {
-            addAll(r.images, data.optJSONArray("images"));
+        if (r.stats.isEmpty()) r.stats = data.optString("time", "");
+        if (r.stats.isEmpty()) r.stats = data.optString("ctime", "");
+        JSONArray images = data.optJSONArray("images");
+        if (type.isEmpty()) {
+            type = images != null && images.length() > 0 ? "图集" : "视频";
+        }
+        if ("图集".equals(type) || "图文".equals(type)) {
+            r.desc = data.optString("desc", "");
+            addAll(r.images, images);
         } else if ("视频".equals(type)) {
-            addIfNotEmpty(r.videos, data.optString("video", ""));
+            String video = data.optString("video", "");
+            if (video.isEmpty()) video = data.optString("url", "");
+            String duration = data.optString("duration_format", "");
             JSONArray pages = data.optJSONArray("pages");
             if (pages != null && pages.length() > 0) {
-                String duration = optString(pages.optJSONObject(0), "duration_format", "");
-                if (!duration.isEmpty()) {
-                    r.stats = (r.stats.isEmpty() ? "" : r.stats + " · ") + "时长 " + duration;
+                JSONObject firstPage = pages.optJSONObject(0);
+                if (firstPage != null) {
+                    if (duration.isEmpty()) duration = firstPage.optString("duration_format", "");
+                    if (video.isEmpty()) video = firstPage.optString("video_url", "");
                 }
+            }
+            addIfNotEmpty(r.videos, video);
+            if (!duration.isEmpty()) {
+                r.stats = (r.stats.isEmpty() ? "" : r.stats + " · ") + "时长 " + duration;
             }
         }
         addMusic(r, data);

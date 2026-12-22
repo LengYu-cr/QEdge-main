@@ -74,6 +74,9 @@ public class FunctionCalling {
 
     private static final ThreadLocal<MsgData> CURRENT_MESSAGE = new ThreadLocal<>();
 
+    /** 正向 MCP：外部应用直连模块时按主人身份执行，不依赖 QQ 消息上下文 */
+    private static final ThreadLocal<Boolean> EXTERNAL_MASTER = new ThreadLocal<>();
+
     private static final Map<String, JSONObject> DEFINITIONS = new LinkedHashMap<>();
 
     /** 不依赖当前消息上下文的工具 */
@@ -124,6 +127,19 @@ public class FunctionCalling {
 
     public static void clearCurrentMessage() {
         CURRENT_MESSAGE.remove();
+    }
+
+    /** 标记当前线程是外部 MCP 调用：按主人身份放行，缺省消息上下文也不拦 */
+    public static void setExternalMaster(boolean external) {
+        if (external) {
+            EXTERNAL_MASTER.set(Boolean.TRUE);
+        } else {
+            EXTERNAL_MASTER.remove();
+        }
+    }
+
+    public static boolean isExternalMaster() {
+        return Boolean.TRUE.equals(EXTERNAL_MASTER.get());
     }
 
     // ---------------------------------------------------------------- 工具表
@@ -190,6 +206,10 @@ public class FunctionCalling {
     }
 
     private void checkPermission(String name, JSONObject args) {
+        // 外部 MCP 直连模块属于主人授权，跳过消息上下文与管理员校验
+        if (isExternalMaster()) {
+            return;
+        }
         MsgData msg = CURRENT_MESSAGE.get();
         if (!NO_CONTEXT.contains(name) && msg == null) {
             throw new IllegalStateException("缺少消息上下文：请先通过 FunctionCalling.setCurrentMessage(MsgData) 登记当前消息");
@@ -383,6 +403,12 @@ public class FunctionCalling {
                 String target = targetOrCurrent(a, "target", chatType);
                 api.sendBubbleVideo(target, str(a, "path"), chatType);
                 return sent(target, chatType);
+            }
+            case "send_share_card": {
+                String group = targetOrCurrent(a, "group", 2);
+                api.sendShareCard(group, str(a, "title"), str(a, "desc", ""), str(a, "prompt", ""),
+                        str(a, "link", ""), str(a, "cover", ""));
+                return done("group", group);
             }
 
             // ------------------------------ 表情包
@@ -2267,6 +2293,13 @@ public class FunctionCalling {
                 .optional("target", "string", "群号或好友QQ号，省略则用当前会话")
                 .arg("path", "string", "视频本地路径")
                 .optional("chat_type", "number", "1=私聊，2=群聊，默认 1"));
+        def(new Tool("send_share_card", "发送 QQ 分享卡（结构化卡片）；group 省略时发到当前群")
+                .optional("group", "string", "群号，省略则用当前会话")
+                .arg("title", "string", "卡片标题")
+                .optional("desc", "string", "卡片描述，空则用标题")
+                .optional("prompt", "string", "卡片下方提示文案，空则自动生成「[分享] 标题」")
+                .arg("link", "string", "点击跳转链接")
+                .arg("cover", "string", "封面图链接"));
 
         // ---------------- 群管理
         def(new Tool("shut_up_all", "开启或关闭全员禁言")

@@ -1,6 +1,7 @@
 package me.lengyu.qedge.hook.item
 
 import android.graphics.BitmapFactory
+import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
 import me.lengyu.qedge.utils.dexkit.DexKitTask
@@ -319,9 +320,9 @@ object QZoneLikeTool : DexKitTask {
 
 
             val urlStr = "https://ti.qq.com/hybrid-h5/api/json/daily_attendance/SignIn"
-            // mpExtend.tianshuAdsReq：app/os/version/imei 基本固定即可（广告请求元数据，QQ版本填 8.8.93 兼容）
-            val adsReq = """{"app":"QQ","os":"Android","version":"8.8.93","imei":""}""".replace("\"", "\\\"")
-            val body = """{"uin":"$uin","type":1,"sId":"","qua":"V1_AND_SQ_8.8.93_2862_HDBM_T","mpExtend":{"tianshuAdsReq":"$adsReq"}}"""
+            // mpExtend.tianshuAdsReq：app/os/version/imei 基本固定即可（版本跟随当前宿主）
+            val adsReq = """{"app":"QQ","os":"Android","version":"${HostInfo.versionName}","imei":""}""".replace("\"", "\\\"")
+            val body = """{"uin":"$uin","type":1,"sId":"","qua":"${HostInfo.qua()}","mpExtend":{"tianshuAdsReq":"$adsReq"}}"""
 
             val conn: HttpURLConnection?
             var reader: BufferedReader? = null

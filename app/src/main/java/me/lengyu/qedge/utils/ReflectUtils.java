@@ -48,14 +48,18 @@ public class ReflectUtils {
         HybridClassLoader loader = HybridClassLoader.INSTANCE;
         ClassLoader self = ReflectUtils.class.getClassLoader();
         assert self != null;
-        ClassLoader parent = self.getParent();
-        HybridClassLoader.setLoaderParentClassLoader(parent);
-        try {
-            Field fParent = ClassLoader.class.getDeclaredField("parent");
-            fParent.setAccessible(true);
-            fParent.set(self, loader);
-        } catch (Exception e) {
-            LogUtils.e(TAG, "injectClassLoader error: " + e.getMessage());
+        // parent 链只改写一次：XposedEntry 和 ClassUtils.hostClassLoader 都会走到这里，
+        // 第二次进来时 parent 已经是 HybridClassLoader，若再把它记成回退 loader，
+        // 查不到的类会在 findClass 里自己调自己，直到主线程卡死在启动页
+        if (self.getParent() != loader) {
+            HybridClassLoader.setLoaderParentClassLoader(self.getParent());
+            try {
+                Field fParent = ClassLoader.class.getDeclaredField("parent");
+                fParent.setAccessible(true);
+                fParent.set(self, loader);
+            } catch (Exception e) {
+                LogUtils.e(TAG, "injectClassLoader error: " + e.getMessage());
+            }
         }
     }
 

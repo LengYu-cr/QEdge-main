@@ -9,6 +9,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
 
+import com.liquidglass.java.miba.EmptyBackdrop;
 import com.liquidglass.java.miba.LiquidBottomTab;
 import com.liquidglass.java.miba.LiquidBottomTabs;
 import com.liquidglass.java.miba.LiquidGlassApi;
@@ -47,7 +48,7 @@ public final class GlassBackdropHost {
     public static final float NAV_HEIGHT_DP = 64f;
 
     /** 导航条左右外边距（dp）：留出比页面边框更宽的余量，让导航条整体收在边框内侧。 */
-    private static final float NAV_SIDE_MARGIN_DP = 50f;
+    private static final float NAV_SIDE_MARGIN_DP = 30f;
 
     /** 导航条与系统导航栏之间的距离（dp）。 */
     private static final float NAV_BOTTOM_GAP_DP = 10f;
@@ -109,6 +110,13 @@ public final class GlassBackdropHost {
         // QEdge 的主题由模块自己决定，不用系统夜间模式，也不用自适应取色
         // （自适应会在每帧把选中项的重音色覆盖掉）。
         tabs.setAdaptiveContentColorEnabled(false);
+        // 液态玻璃的整窗采样依赖 RenderNode（API 29+）。更老的系统上采样不可用，
+        // 继续走自动背景会在每次绘制时尝试录制整窗，轻则底栏变黑，重则整页绘制异常发黑。
+        // 这里直接关掉自动背景，底栏退化成「半透明实心玻璃」：不采样背景、但样式仍统一。
+        if (Build.VERSION.SDK_INT < 29) {
+            tabs.setAutoBackdropEnabled(false);
+            tabs.setBackdrop(EmptyBackdrop.INSTANCE);
+        }
         for (String label : TAB_LABELS) {
             LiquidBottomTab tab = new LiquidBottomTab(activity);
             tab.setText(label);

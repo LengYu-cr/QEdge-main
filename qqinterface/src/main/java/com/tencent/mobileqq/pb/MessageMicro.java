@@ -49,6 +49,10 @@ public class MessageMicro<T extends MessageMicro<T>> {
         return null;
     }
 
+    public final T mergeFrom(byte[] bArr, int i2, int i3) {
+        return null;
+    }
+
     public final byte[] toByteArray() {
         return null;
     }

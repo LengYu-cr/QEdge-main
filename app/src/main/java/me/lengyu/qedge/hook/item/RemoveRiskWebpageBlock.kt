@@ -4,7 +4,7 @@ import com.tencent.biz.pubaccount.CustomWebView
 import com.tencent.smtt.sdk.WebView
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 /**
@@ -36,9 +36,9 @@ object RemoveRiskWebpageBlock : BaseSwitchHookItem() {
     private fun hookLoadUrl(clazz: Class<*>) {
         try {
             val method = clazz.getDeclaredMethod("loadUrl", String::class.java)
-            HookUtils.hookReplace(method) { param ->
+            method.hookReplace { param ->
                 if (!ModuleConfig.getBoolean(KEY_ENABLE, false)) {
-                    return@hookReplace HookUtils.invokeOriginalMethod(param)
+                    return@hookReplace param.invokeOriginal()
                 }
                 val url = param.args[0] as String
                 if (url.contains(BLOCK_URL)) {
@@ -48,12 +48,12 @@ object RemoveRiskWebpageBlock : BaseSwitchHookItem() {
                         if (!ready) {
                             ready = true
                         }
-                        return@hookReplace HookUtils.invokeOriginalMethod(param)
+                        return@hookReplace param.invokeOriginal()
                     }
-                    return@hookReplace HookUtils.invokeOriginalMethod(param)
+                    return@hookReplace param.invokeOriginal()
                 } else {
                     targetUrl = url
-                    return@hookReplace HookUtils.invokeOriginalMethod(param)
+                    return@hookReplace param.invokeOriginal()
                 }
             }
         } catch (e: Throwable) {

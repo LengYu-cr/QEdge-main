@@ -14,12 +14,17 @@ object ModuleConfig {
 
     /**
      * 延迟初始化后固定复用，避免每次读配置都拼一次路径字符串。
-     * 第一次访问配置时顺带清扫一次 config.dat 的历史垃圾数据。
+     * 历史垃圾数据的清扫已移到启动阶段的后台预热任务（MainHook.ConfigWarmup），
+     * 这里只做字符串拼接，避免首次读配置的线程上（可能是主线程）读盘解析。
      */
     private val configDir: String by lazy {
-        val dir = "${HostInfo.getModuleDataPath()}data/"
-        runCatching { pruneStale(dir) }
-        dir
+        "${HostInfo.getModuleDataPath()}data/"
+    }
+
+    /** 由启动阶段后台线程调用：清扫一次历史垃圾数据（可重复调用，幂等） */
+    @JvmStatic
+    fun pruneStaleConfig() {
+        runCatching { pruneStale(configDir) }
     }
 
     /** 每日幂等标记：<前缀>done_yyyyMMdd 只在当天有效，过期的都是垃圾数据 */

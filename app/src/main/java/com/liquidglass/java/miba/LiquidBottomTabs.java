@@ -742,6 +742,9 @@ public class LiquidBottomTabs extends ViewGroup implements LiquidGlassOverlay, R
 
     public Backdrop getBackdrop() { return baseBackdrop; }
 
+    @Override
+    public boolean hasExplicitBackdrop() { return explicitBackdrop; }
+
     public void clearExplicitBackdrop() {
         explicitBackdrop = false;
         resolveAutomaticBackdrop();

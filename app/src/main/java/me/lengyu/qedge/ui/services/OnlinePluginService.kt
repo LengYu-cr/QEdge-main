@@ -13,8 +13,10 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import me.lengyu.qedge.ui.pages.home.OnlinePluginItem
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ZipUtil
+import me.lengyu.qedge.utils.qq.ExtraTool
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
 
 object OnlinePluginService {
@@ -304,4 +306,71 @@ object OnlinePluginService {
         val uploadTime: String,
         val id: Int
     )
+}
+
+/** 在线脚本列表排序方式 */
+enum class OnlinePluginSort(val label: String) {
+    DEFAULT("默认"),
+    REVERSE("倒序"),
+    AZ("A-Z"),
+    ZA("Z-A")
+}
+
+/** 在线脚本的拼音搜索与排序；拼音由宿主 PinyinUtils 计算，因此搜索在本地完成 */
+object OnlinePluginListHelper {
+    private val NON_LETTER = Regex("[^a-z]")
+    private val WORD = Regex("[a-z]+")
+
+    /** 计算名称的全拼与首字母索引（如「张三」→ zhangsan / zs），需在 IO 线程调用 */
+    fun pinyinIndex(name: String): Pair<String, String> {
+        if (name.isEmpty()) return "" to ""
+        return try {
+            val fullRaw = ExtraTool.getPinyin(name, 0).lowercase()
+            val full = NON_LETTER.replace(fullRaw, "")
+            val initRaw = NON_LETTER.replace(ExtraTool.getPinyin(name, 1).lowercase(), "")
+            // type=1 在部分宿主版本不是首字母形式（长度不短于全拼），此时从全拼分词取首字符兜底
+            val initials = if (initRaw.isNotEmpty() && initRaw.length < full.length) initRaw
+                else WORD.findAll(fullRaw).joinToString("") { it.value[0].toString() }
+            full to initials
+        } catch (t: Throwable) {
+            "" to ""
+        }
+    }
+
+    /** 原文（名称/作者/QQ）包含，或拼音全拼/首字母包含查询词 */
+    fun matches(item: OnlinePluginItem, query: String): Boolean {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return true
+        if (item.pluginName.lowercase().contains(q) ||
+            item.authorName.lowercase().contains(q) ||
+            item.uploadQq.contains(q)
+        ) return true
+        val key = NON_LETTER.replace(q, "")
+        if (key.isEmpty()) return false
+        return item.pinyinFull.contains(key) || item.pinyinInitials.contains(key)
+    }
+
+    fun sort(items: List<OnlinePluginItem>, mode: OnlinePluginSort): List<OnlinePluginItem> = when (mode) {
+        OnlinePluginSort.DEFAULT -> items
+        OnlinePluginSort.REVERSE -> items.reversed()
+        OnlinePluginSort.AZ -> items.sortedWith(compareBy<OnlinePluginItem> { rank(it) }.thenBy { sortKey(it) })
+        OnlinePluginSort.ZA -> items.sortedWith(compareBy<OnlinePluginItem> { rank(it) }.thenByDescending { sortKey(it) })
+    }
+
+    // 分组顺序：数字最前，字母与汉字居中，符号最后
+    private fun rank(item: OnlinePluginItem): Int {
+        val c = item.pluginName.firstOrNull() ?: return 2
+        return when {
+            c.isDigit() -> 0
+            c.isLetter() -> 1
+            else -> 2
+        }
+    }
+
+    // 汉字开头的名称按全拼排序，其余按小写原文
+    private fun sortKey(item: OnlinePluginItem): String {
+        val first = item.pluginName.firstOrNull()
+        val isCJK = first != null && first in '\u4e00'..'\u9fff' && item.pinyinFull.isNotEmpty()
+        return (if (isCJK) item.pinyinFull else item.pluginName).lowercase()
+    }
 }

@@ -70,6 +70,18 @@ public abstract class BaseSwitchHookItem extends BaseHookItem {
     protected void saveData() {
     }
 
+    /**
+     * 供 MainHook 等外部调用：initData/saveData 是 protected，直接转发比反射更快也更安全。
+     * 方法体虚派发，子类覆盖后照样命中。
+     */
+    public final void invokeInitData() {
+        initData();
+    }
+
+    public final void invokeSaveData() {
+        saveData();
+    }
+
     protected boolean getBoolean(String key, boolean defaultValue) {
         return ModuleConfig.getBoolean(key, defaultValue);
     }

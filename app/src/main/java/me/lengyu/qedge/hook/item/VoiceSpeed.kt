@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
@@ -42,12 +42,23 @@ object VoiceSpeed : BaseSwitchHookItem() {
     private fun hookSetPlaySpeed(classLoader: ClassLoader, className: String) {
         try {
             val clazz = XposedHelpers.findClass(className, classLoader)
-            val method = XposedHelpers.findMethodExact(clazz, "setPlaySpeed", java.lang.Float.TYPE)
-            HookUtils.hookReplace(method) { param ->
-                if (!isEnabled()) return@hookReplace HookUtils.invokeOriginalMethod(param)
+            // QQ 9.3.90 是 setPlaySpeed(float)，TIM 4.1.0 混淆成 a(float)；
+            // 统一按「单 float 参数 + void 返回」匹配，不写死方法名
+            val method = clazz.declaredMethods.firstOrNull {
+                it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0] == java.lang.Float.TYPE &&
+                    it.returnType == Void.TYPE &&
+                    it.name.contains("speed", ignoreCase = true)
+            } ?: clazz.declaredMethods.firstOrNull {
+                it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0] == java.lang.Float.TYPE &&
+                    it.returnType == Void.TYPE
+            } ?: throw NoSuchMethodException("float speed method")
+            method.hookReplace { param ->
+                if (!isEnabled()) return@hookReplace param.invokeOriginal()
                 // 强制改写为配置倍速
                 param.args[0] = currentSpeed()
-                HookUtils.invokeOriginalMethod(param)
+                param.invokeOriginal()
             }
             // LogUtils.i(TAG, "已 hook 语音倍速: $className")
         } catch (e: Throwable) {

@@ -59,6 +59,14 @@ object QQSettingInject : BaseApiHookItem<Listener>(), DexKitTask {
     @Suppress("UNCHECKED_CAST")
     override fun loadHook() {
 
+        // 入口图标要按模块资源 id 解析，先把模块 APK 挂到应用级 Resources 上；
+        // 这样即使设置页拿到的 Resources 不是我们后面单独注入的那份，也能解析到图标。
+        runCatching {
+            HostInfo.getContext()?.let { Parasitics.injectModuleResources(it.resources) }
+        }.onFailure {
+            LogUtils.e("QQSettingInject", "inject app resources failed: ${it.message}")
+        }
+
         val providerClass = runCatching { requireClass("provider") }.getOrElse {
             if (isProviderRenamed()) NEW_PROVIDER.clazz ?: OLD_PROVIDER.clazz
             else OLD_PROVIDER.clazz ?: NEW_PROVIDER.clazz
@@ -85,6 +93,16 @@ object QQSettingInject : BaseApiHookItem<Listener>(), DexKitTask {
             val procClass = simpleItemProcessorClass ?: findSimpleItemProcessorFromList(result)
 
             if (procClass != null && secClass != null) {
+                // 条目图标用的是模块的 R.mipmap.ic_launcher，最终由「设置页这个 Activity 的 Resources」解析。
+                // 设置页的 Resources 不一定会提前加载模块 APK（取决于这个进程里是否已经打开过模块页面），
+                // 没加载时 id 解析不到就画不出图标 —— 这就是「有时候显示、有时候不显示」的原因。
+                // 这里在构建条目之前显式注入模块资源，保证当前 Resources 一定能解析到图标。
+                runCatching {
+                    Parasitics.ensureInitialized(context)
+                    Parasitics.injectModuleResources(context.resources)
+                }.onFailure {
+                    LogUtils.e("QQSettingInject", "injectModuleResources failed: ${it.message}")
+                }
                 val clickLambda = makeClickLambda(context, SettingActivity::class.java)
                 val processor = createProcessor(procClass, context, clickLambda)
                 val newSection = createSection(secClass, processor)
@@ -107,13 +125,6 @@ object QQSettingInject : BaseApiHookItem<Listener>(), DexKitTask {
                             val cls = item.javaClass
                             if (isSimpleItemProcessor(cls)) {
                                 return@runCatching cls
-                            }
-                            val superCls = cls.superclass
-                            if (superCls != null && isSimpleItemProcessor(superCls)) {
-                                val found = findConcreteItemProcessorClass(superCls)
-                                if (found != null) {
-                                    return@runCatching found
-                                }
                             }
                         }
                     }
@@ -143,30 +154,6 @@ object QQSettingInject : BaseApiHookItem<Listener>(), DexKitTask {
             }
         }
         return result.getOrDefault(false)
-    }
-
-    private fun findConcreteItemProcessorClass(baseClass: Class<*>): Class<*>? {
-        val result = runCatching {
-            val pkg = baseClass.`package`?.name
-            if (pkg == null) {
-                null
-            } else {
-                val loader = ClassUtils.hostClassLoader
-                var found: Class<*>? = null
-                val simpleNames = listOf("i", "h", "g", "f", "e", "d", "j", "k")
-                for (name in simpleNames) {
-                    runCatching {
-                        val cls = Class.forName("$pkg.$name", false, loader)
-                        if (baseClass.isAssignableFrom(cls) && isSimpleItemProcessor(cls)) {
-                            found = cls
-                        }
-                    }
-                    if (found != null) break
-                }
-                found
-            }
-        }
-        return result.getOrNull()
     }
 
     private fun createProcessor(

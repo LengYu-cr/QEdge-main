@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.view.Gravity
 import android.view.ViewGroup
-import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -36,9 +35,11 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.lengyu.qedge.R
+import me.lengyu.qedge.ui.core.adaptive.dialogWidth
 import me.lengyu.qedge.ui.core.compatibility.XposedComposeDialog
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.utils.LogUtils
+import me.lengyu.qedge.utils.Toasts
 
 /** 后台地址：弹窗里可点击跳浏览器 */
 private const val BACKEND_URL = "https://v.yuafeng.cn/QEdge/user/"
@@ -105,7 +106,7 @@ private fun WelcomeContent(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(0.88f)
+                        .dialogWidth(0.88f)
                         .glassDialogSurface(RoundedCornerShape(24.dp))
                         .padding(vertical = 24.dp)
                         .verticalScroll(rememberScrollState())
@@ -291,7 +292,7 @@ private fun copyToClipboard(context: Context, text: String, showToast: Boolean =
     )
     val clip = android.content.ClipData.newPlainText("QEdge", text)
     clipboard?.setPrimaryClip(clip)
-    if (showToast) Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+    if (showToast) Toasts.toast("已复制")
 }
 
 /** 用系统浏览器打开链接；宿主里弹窗上下文非 Activity，必须带 NEW_TASK */
@@ -305,6 +306,6 @@ private fun openInBrowser(context: Context, url: String) {
         // 打不开浏览器兜底：记日志 + 把链接复制到剪贴板，用户可自行粘贴打开
         LogUtils.e(e)
         copyToClipboard(context, url, showToast = false)
-        Toast.makeText(context, "无法打开浏览器，链接已复制", Toast.LENGTH_SHORT).show()
+        Toasts.toast("无法打开浏览器，链接已复制")
     }
 }

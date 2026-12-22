@@ -32,35 +32,17 @@ public class QQCurrentEnv {
     public static MsgService kernelMsgService;
     public static Object richMediaService;
     public static QQAppInterface qqAppInterface;
+    /** MobileQQ 静态初始化失败的进程里，经 ActivityThread 反射兜底拿到的运行时缓存 */
+    public static Object appRuntimeFallback;
 
     public static QQAppInterface getQQAppInterface() {
         if (qqAppInterface != null) {
             return qqAppInterface;
         }
         try {
-            MobileQQ mobileQQ = MobileQQ.getMobileQQ();
-            if (mobileQQ != null) {
-                Object appRuntime = mobileQQ.peekAppRuntime();
-                if (appRuntime == null) {
-                    appRuntime = mobileQQ.waitAppRuntime();
-                }
-                if (appRuntime != null) {
-                    if (appRuntime instanceof QQAppInterface) {
-                        qqAppInterface = (QQAppInterface) appRuntime;
-                        return qqAppInterface;
-                    }
-                }
-            }
-        } catch (Throwable e) {
-            LogUtils.e("QEdge", "getQQAppInterface: " + e.getMessage());
-        }
-        try {
             BaseApplicationImpl application = BaseApplicationImpl.getApplication();
-            if (application == null) {
-                return null;
-            }
-            Object app = application.peekAppRuntime();
-            if (app != null) {
+            if (application != null) {
+                Object app = application.peekAppRuntime();
                 if (app instanceof QQAppInterface) {
                     qqAppInterface = (QQAppInterface) app;
                     return qqAppInterface;
@@ -69,34 +51,92 @@ public class QQCurrentEnv {
         } catch (Throwable e) {
             LogUtils.e("QEdge", "getQQAppInterface via BaseApplicationImpl: " + e.getMessage());
         }
+        // getAppRuntime 内部按「无副作用路径优先」取运行时，
+        // MobileQQ.getMobileQQ() 只在主进程兜底，子进程不会触碰
+        try {
+            Object app = getAppRuntime();
+            if (app instanceof QQAppInterface) {
+                qqAppInterface = (QQAppInterface) app;
+                return qqAppInterface;
+            }
+        } catch (Throwable e) {
+            LogUtils.e("QEdge", "getQQAppInterface via getAppRuntime: " + e.getMessage());
+        }
         return null;
     }
 
     public static Object getAppRuntime() {
-        try {
-            MobileQQ mobileQQ = MobileQQ.getMobileQQ();
-            if (mobileQQ != null) {
-                Object appRuntime = mobileQQ.peekAppRuntime();
-                if (appRuntime == null) {
-                    appRuntime = mobileQQ.waitAppRuntime();
-                }
-                if (appRuntime != null) {
-                    return appRuntime;
-                }
-            }
-        } catch (Throwable e) {
-            LogUtils.e("QEdge", "getAppRuntime: " + e.getMessage());
+        if (appRuntimeFallback != null) {
+            return appRuntimeFallback;
         }
+        // 先走无副作用的路径：BaseApplicationImpl 只是取已创建的 Application，不触发类初始化
         try {
             BaseApplicationImpl application = BaseApplicationImpl.getApplication();
-            if (application == null) {
-                return null;
+            if (application != null) {
+                Object app = application.peekAppRuntime();
+                if (app != null) {
+                    return app;
+                }
             }
-            return application.peekAppRuntime();
         } catch (Throwable e) {
             LogUtils.e("QEdge", "getAppRuntime via BaseApplicationImpl: " + e.getMessage());
         }
+        // 再走 Activity 枚举：同样无副作用
+        try {
+            Object activityThread = Class.forName("android.app.ActivityThread")
+                .getMethod("currentActivityThread").invoke(null);
+            Object activities = activityThread == null ? null : ReflectUtils.getFieldValue(activityThread, "mActivities");
+            if (activities instanceof Map) {
+                for (Object record : ((Map) activities).values()) {
+                    if (record == null) continue;
+                    Activity activity = (Activity) ReflectUtils.getFieldValue(record, "activity");
+                    if (activity == null) continue;
+                    if (!activity.getClass().getName().startsWith("com.tencent.mobileqq")) continue;
+                    Object runtime = activity.getClass().getMethod("getAppRuntime").invoke(activity);
+                    if (runtime != null) {
+                        appRuntimeFallback = runtime;
+                        return runtime;
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            LogUtils.e("QEdge", "getAppRuntime via activities: " + e.getMessage());
+        }
+        // 最后才允许 MobileQQ.getMobileQQ()：它有静态初始化副作用，会抢跑 QQ 自己的
+        // 初始化序列，在 :privileged_process1 等子进程里曾把进程搞崩
+        // (MonitorSocketStat NPE → FATAL)，因此只限 QQ 主进程使用
+        if (isQQMainProcess()) {
+            try {
+                MobileQQ mobileQQ = MobileQQ.getMobileQQ();
+                if (mobileQQ != null) {
+                    Object appRuntime = mobileQQ.peekAppRuntime();
+                    if (appRuntime == null) {
+                        appRuntime = mobileQQ.waitAppRuntime();
+                    }
+                    if (appRuntime != null) {
+                        return appRuntime;
+                    }
+                }
+            } catch (Throwable e) {
+                LogUtils.e("QEdge", "getAppRuntime: " + e.getMessage());
+            }
+        }
         return null;
+    }
+
+    /** 是否 QQ 主进程：子进程(:xxx)禁止触碰 MobileQQ 的静态初始化 */
+    private static boolean isQQMainProcess() {
+        try {
+            String processName = (String) Class.forName("android.app.ActivityThread")
+                .getMethod("currentProcessName").invoke(null);
+            if (processName == null) {
+                processName = (String) Class.forName("android.app.Application")
+                    .getMethod("getProcessName").invoke(null);
+            }
+            return processName == null || !processName.contains(":");
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     public static Object getRichMediaService() {

@@ -274,7 +274,7 @@ public class OnQZonePush extends BaseApiHookItem<OnQZonePush.QZonePushListener> 
                 final String commentText = ModuleConfig.INSTANCE.getString("qzone_comment_text", "我来暖说说啦！");
 
                 if (autoLike || autoComment) {
-                    LogUtils.d(TAG, "auto action or comment, uin=" + uinStr + ", cellid=" + finalCellid);
+                    // LogUtils.d(TAG, "auto action or comment, uin=" + uinStr + ", cellid=" + finalCellid);
                     ModuleScope.launchIOJava("OnQZonePush", () -> {
                         try {
                             // Thread.sleep(1000);

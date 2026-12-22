@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import android.app.Activity
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -101,6 +101,7 @@ object HideAioPet : BaseSwitchHookItem(), DexKitTask {
     )
 
     override fun onInit(): Boolean {
+        if (!HostInfo.isQQ) return false
         if (!isSupported()) {
             LogUtils.i(TAG, "QQ ${HostInfo.versionName} 低于 9.3.30，跳过")
             return false
@@ -137,7 +138,7 @@ object HideAioPet : BaseSwitchHookItem(), DexKitTask {
             return
         }
         methods.forEach { method ->
-            HookUtils.hookBefore(method) { param ->
+            method.hookBefore { param ->
                 if (!isEnabled()) return@hookBefore
                 param.result = null
             }
@@ -167,7 +168,7 @@ object HideAioPet : BaseSwitchHookItem(), DexKitTask {
             return
         }
         methods.forEach { method ->
-            HookUtils.hookBefore(method) { param ->
+            method.hookBefore { param ->
                 if (!isEnabled()) return@hookBefore
                 param.result = null
             }

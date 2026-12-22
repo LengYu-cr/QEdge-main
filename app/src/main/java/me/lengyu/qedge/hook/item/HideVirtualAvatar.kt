@@ -3,7 +3,7 @@ package me.lengyu.qedge.hook.item
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
-import me.lengyu.qedge.utils.HookUtils
+import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -58,15 +58,13 @@ object HideVirtualAvatar : BaseSwitchHookItem() {
             if (filterMethod != null) {
                 // setViewPagerAdapter 里先调它，之后才 fixSelectIndex / initTabView / setData，
                 // 在这个时机删条目不会造成选中索引错位
-                HookUtils.hookAfter(filterMethod) { param ->
+                filterMethod.hookAfter { param ->
                     if (!isEnabled()) return@hookAfter
                     removeAiAvatarTab(param.args?.getOrNull(0))
                 }
             } else {
                 // 老版本没有 filterPanelDataListInLiveChannel，退回到页签初始化前删除
-                HookUtils.hookAllMethods(
-                    panelViewClass,
-                    "initTabView",
+                panelViewClass.hookAllMethods("initTabView",
                     { param ->
                         if (!isEnabled()) return@hookAllMethods
                         try {
@@ -100,9 +98,7 @@ object HideVirtualAvatar : BaseSwitchHookItem() {
                 LogUtils.e(TAG, "EmoticonTabAdapter not found")
                 return
             }
-            HookUtils.hookAllMethods(
-                adapterClass,
-                "updateData",
+            adapterClass.hookAllMethods("updateData",
                 { param ->
                     if (!isEnabled()) return@hookAllMethods
                     val data = param.args?.getOrNull(0) as? List<*> ?: return@hookAllMethods

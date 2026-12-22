@@ -44,6 +44,8 @@ import me.lengyu.qedge.hook.HeartbeatManager
 import me.lengyu.qedge.ui.pages.PluginData
 import me.lengyu.qedge.ui.pages.HomeScreen
 import me.lengyu.qedge.ui.pages.FileManagerScreen
+import me.lengyu.qedge.ui.pages.openSystemFileExplorerForRestore
+import me.lengyu.qedge.ui.pages.friend.FriendManagerScreen
 import me.lengyu.qedge.ui.pages.coldrain.ColdRainScreen
 import me.lengyu.qedge.ui.pages.coldrain.ColdRainConfig
 import me.lengyu.qedge.ui.core.compatibility.QEdgeCenterDialog
@@ -53,6 +55,7 @@ import me.lengyu.qedge.ui.widget.glass.GlassBackdropHost
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.HostInfo
+import me.lengyu.qedge.utils.Toasts
 import java.io.File
 import java.lang.reflect.Method
 /**
@@ -69,6 +72,11 @@ class SettingActivity : ComponentActivity() {
     private var frozenPluginOrder: List<String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 宿主 Resources 里没有模块资源包，Android 11+ 又无法给已加载的 Resources 追加 loader，
+        // 直接绘制模块页会在 painterResource(R.drawable.xxx) 处抛 Resources$NotFoundException 闪退。
+        // 这里在 super.onCreate 之前把页面 Resources 换成「框架 + 宿主 + 模块」，只影响模块页。
+        runCatching { me.lengyu.qedge.lifecycle.Parasitics.installModuleResources(this) }
+            .onFailure { me.lengyu.qedge.utils.LogUtils.e("SettingActivity", "installModuleResources failed: ${it.message}") }
         super.onCreate(savedInstanceState)
         @Suppress("DEPRECATION")
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
@@ -113,6 +121,51 @@ class SettingActivity : ComponentActivity() {
         setupUI()
         attachGlassNav()
         showPendingUpdateDialog()
+    }
+
+    /** 恢复备份流程：拉起小米文件管理器时传入的目录；非空表示正在等它选完 zip 回来 */
+    private var restorePickDir: java.io.File? = null
+    /** 文件管理器的回调不一定触发，靠窗口焦点回来兜底挑最近修改的 zip */
+    private var waitingRestorePick = false
+    /** 选完 zip 后置 true，Compose 侧观察到后切到内置文件管理器弹恢复确认 */
+    private val restoreRequested = androidx.compose.runtime.mutableStateOf(false)
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && waitingRestorePick) {
+            waitingRestorePick = false
+            // 窗口回来时文件列表可能还没落盘完，稍等片刻再找
+            window.decorView.postDelayed({
+                val dir = restorePickDir ?: return@postDelayed
+                val zip = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".zip", ignoreCase = true) }
+                    ?.maxByOrNull { it.lastModified() }
+                if (zip != null) deliverRestoreZip(zip)
+            }, 400)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != me.lengyu.qedge.ui.pages.REQUEST_RESTORE_ZIP) return
+        waitingRestorePick = false
+        val uri = data?.data ?: return
+        Thread {
+            try {
+                val zip = java.io.File(cacheDir, "qedge_restore.zip")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    java.io.FileOutputStream(zip).use { output -> input.copyTo(output) }
+                } ?: return@Thread
+                runOnUiThread { deliverRestoreZip(zip) }
+            } catch (e: Throwable) {
+                runOnUiThread { me.lengyu.qedge.utils.Toasts.toast("读取所选文件失败") }
+            }
+        }.start()
+    }
+
+    private fun deliverRestoreZip(zip: java.io.File) {
+        waitingRestorePick = false
+        me.lengyu.qedge.ui.pages.FileManagerRestoreBridge.pendingRestore = zip
+        restoreRequested.value = true
     }
 
     /**
@@ -259,13 +312,13 @@ class SettingActivity : ComponentActivity() {
                             if (zipPath != null && targetPath != null) {
                                 showExtractErrorDialog(zipPath, targetPath)
                             } else {
-                                android.widget.Toast.makeText(this, "下载失败: $error", android.widget.Toast.LENGTH_SHORT).show()
+                                Toasts.toast("下载失败: $error")
                             }
                             return@runOnUiThread
                         }
 
                         filePath?.let {
-                            android.widget.Toast.makeText(this, "下载成功", android.widget.Toast.LENGTH_SHORT).show()
+                            Toasts.toast("下载成功")
                             pluginList?.clear()
                             pluginList?.addAll(getPluginListForUi())
                         }
@@ -273,7 +326,7 @@ class SettingActivity : ComponentActivity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    android.widget.Toast.makeText(this, "下载失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                    Toasts.toast("下载失败: ${e.message}")
                 }
             }
         }.start()
@@ -338,7 +391,7 @@ class SettingActivity : ComponentActivity() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = ClipData.newPlainText("path", text)
         clipboard.setPrimaryClip(clip)
-        android.widget.Toast.makeText(this, "已复制", android.widget.Toast.LENGTH_SHORT).show()
+        Toasts.toast("已复制")
     }
 
     private fun deleteDir(dir: File): Boolean {
@@ -360,7 +413,7 @@ class SettingActivity : ComponentActivity() {
                 
                 if (!pluginDir.exists() || !pluginDir.isDirectory) {
                     runOnUiThread {
-                        android.widget.Toast.makeText(this, "上传的插件目录不存在", android.widget.Toast.LENGTH_SHORT).show()
+                        Toasts.toast("上传的插件目录不存在")
                     }
                     return@Thread
                 }
@@ -390,15 +443,15 @@ class SettingActivity : ComponentActivity() {
                 ) { result, error ->
                     runOnUiThread {
                         if (error != null) {
-                            android.widget.Toast.makeText(this, "上传失败: $error", android.widget.Toast.LENGTH_SHORT).show()
+                            Toasts.toast("上传失败: $error")
                         } else {
-                            android.widget.Toast.makeText(this, "上传成功，等待审核中", android.widget.Toast.LENGTH_SHORT).show()
+                            Toasts.toast("上传成功，等待审核中")
                         }
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    android.widget.Toast.makeText(this, "上传失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                    Toasts.toast("上传失败: ${e.message}")
                 }
             }
         }.start()
@@ -421,10 +474,25 @@ class SettingActivity : ComponentActivity() {
             // 首页当前标签：外部入口（如聊天页长按脚本菜单）可指定，进入文件管理器再返回时也靠它恢复
             var homeTab by remember { mutableStateOf(intent.getIntExtra("home_tab", 0)) }
             var currentPage by remember { mutableStateOf(initialPage) }
+            // 好友管理是否从模块首页进入：是则返回首页，否则（QQ 联系人页进入）直接关闭
+            var friendManagerFromHome by remember { mutableStateOf(false) }
+            // 从首页进入文件管理器时保留首页标签
+            var fileManagerFromHome by remember { mutableStateOf(false) }
 
             // 液态玻璃导航条只属于模块首页，其它页面隐藏
             LaunchedEffect(currentPage) {
                 GlassBackdropHost.get()?.setVisible(currentPage == "plugin")
+            }
+
+            // 小米文件管理器选完 zip 回调：切到内置文件管理器并弹出恢复确认
+            val restoreReq by restoreRequested
+            LaunchedEffect(restoreReq) {
+                if (restoreReq) {
+                    restoreRequested.value = false
+                    fileManagerFromHome = true
+                    saveCurrentPage("file_manager")
+                    currentPage = "file_manager"
+                }
             }
 
             fun refreshPlugins() {
@@ -476,9 +544,29 @@ class SettingActivity : ComponentActivity() {
                                 saveCurrentPage(currentPage)
                                 recreate()
                             },
-                            onBackClick = { saveCurrentPage("plugin"); currentPage = "plugin" }
+                            // 从首页进入时回首页，其余保持原有返回首页行为
+                            onBackClick = {
+                                if (fileManagerFromHome) {
+                                    fileManagerFromHome = false
+                                    currentPage = "plugin"
+                                } else {
+                                    saveCurrentPage("plugin")
+                                    currentPage = "plugin"
+                                }
+                            }
                         )
                         "cold_rain" -> ColdRainScreen()
+                        "friend_manager" -> FriendManagerScreen(
+                            // 从哪里来回哪里：首页点进来的回首页，QQ 联系人页进来的直接关闭
+                            onBackClick = {
+                                if (friendManagerFromHome) {
+                                    currentPage = "plugin"
+                                } else {
+                                    saveCurrentPage("plugin")
+                                    finish()
+                                }
+                            }
+                        )
                         else -> HomeScreen(
                             plugins = list,
                             isDarkTheme = isDarkTheme,
@@ -529,13 +617,34 @@ class SettingActivity : ComponentActivity() {
                                 startActivity(intent)
                             },
                             onFileManagerClick = {
+                                fileManagerFromHome = true
                                 saveCurrentPage("file_manager")
                                 currentPage = "file_manager"
+                            },
+                            onDataRestoreClick = {
+                                // 拉起系统文件选择器选备份 zip（ACTION_OPEN_DOCUMENT 已带初始目录 Documents/QQ）
+                                val docs = java.io.File(
+                                    android.os.Environment.getExternalStoragePublicDirectory(
+                                        android.os.Environment.DIRECTORY_DOCUMENTS
+                                    ),
+                                    "QQ"
+                                )
+                                restorePickDir = docs
+                                waitingRestorePick = true
+                                if (!openSystemFileExplorerForRestore(this@SettingActivity, docs)) {
+                                    waitingRestorePick = false
+                                    me.lengyu.qedge.utils.Toasts.toast("无法打开系统文件选择器")
+                                }
                             },
                             onColdRainClick = {
                                 // 初始化已在 onCreate 后台预热，这里不再同步初始化（否则会卡住切页动画首帧）
                                 saveCurrentPage("cold_rain")
                                 currentPage = "cold_rain"
+                            },
+                            onFriendManagerClick = {
+                                // 不把该页写进“上次页面”，避免下次打开模块直接落到好友管理
+                                friendManagerFromHome = true
+                                currentPage = "friend_manager"
                             },
                             initialTab = homeTab,
                             onTabChange = { homeTab = it }
@@ -547,6 +656,28 @@ class SettingActivity : ComponentActivity() {
     }
 
     
+
+    override fun onResume() {
+        super.onResume()
+        // 从「显示在其他应用上层」授权页返回后重新同步，授权一开悬浮球立刻出现
+        Thread {
+            try {
+                me.lengyu.qedge.coldrain.ai.McpServer.getInstance().sync()
+            } catch (e: Throwable) {
+                LogUtils.e("SettingActivity", "mcp resync: ${e.message}")
+            }
+        }.start()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // 配置落盘已改为异步，页面退到后台时补一次同步写，避免进程被杀丢配置
+        try {
+            me.lengyu.qedge.coldrain.ColdRainCore.getInstance().flushNow()
+        } catch (e: Throwable) {
+            LogUtils.e("SettingActivity", "config flush: ${e.message}")
+        }
+    }
 
     override fun onDestroy() {
         processDataForCurrent("save")

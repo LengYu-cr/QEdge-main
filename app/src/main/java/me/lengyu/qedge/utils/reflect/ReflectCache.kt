@@ -43,14 +43,25 @@ internal object ReflectCache {
         paramTypes: Array<out Class<*>?>?
     ): String {
         return buildString {
-            append(clazz.name).append("#")
+            append(typeKey(clazz)).append("#")
             append(methodName ?: "*").append("(")
             if (paramTypes != null) {
-                paramTypes.joinTo(this, ",") { it?.name ?: "?" }
+                paramTypes.joinTo(this, ",") { if (it == null) "?" else typeKey(it) }
             } else {
                 append("*")
             }
             append(")")
         }
     }
+
+    /**
+     * 类型缓存键：类名 + ClassLoader 身份。
+     *
+     * 同名类可能来自不同 ClassLoader（宿主、模块、插件 loadDex 各一份），只按类名做键
+     * 会把 A 的 Method/Constructor 命中给 B 的同名类，调用时报
+     * "Expected receiver of type X, but got X"。类名在同一 ClassLoader 内唯一，
+     * 所以「类名 + loader 身份」足以唯一定位一个 Class。
+     */
+    private fun typeKey(type: Class<*>): String =
+        type.name + "@" + System.identityHashCode(type.classLoader)
 }
