@@ -12,6 +12,7 @@ import java.util.Set;
 import me.lengyu.rbsh.engine.BshEngine;
 import me.lengyu.rbsh.engine.BshHost;
 import me.lengyu.qedge.hook.MainHook;
+import me.lengyu.qedge.hook.api.OnFriendRequest;
 import me.lengyu.qedge.hook.api.OnMenuBuild;
 import me.lengyu.qedge.hook.api.OnPaiYiPai;
 import me.lengyu.qedge.hook.api.OnReceiveMsg;
@@ -44,6 +45,8 @@ public class PluginCompiler {
     private JsRuntime jsRuntime;
     private final Map<String, String> menuItems = new LinkedHashMap<>();
     private final List<String> msgMenuItem = new ArrayList<>();
+    /** menuKey -> 自定义图标绝对路径 */
+    private final Map<String, String> msgMenuItemIcons = new LinkedHashMap<>();
     private final List<String> registedActivitys = new ArrayList<>();
     private final PluginMethod api;
     private final PluginCallback callback;
@@ -81,6 +84,7 @@ public class PluginCompiler {
     private OnTroopJoin.TroopJoinListener troopJoinListener;
     private OnTroopQuit.TroopQuitListener troopQuitListener;
     private OnTroopJoinRequest.TroopJoinRequestListener troopJoinRequestListener;
+    private OnFriendRequest.FriendRequestListener friendRequestListener;
     private OnTroopShutUp.TroopShutUpListener troopShutUpListener;
     private OnPaiYiPai.PaiYiPaiListener paiYiPaiListener;
 
@@ -231,6 +235,7 @@ public class PluginCompiler {
             }
             menuItems.clear();
             msgMenuItem.clear();
+            msgMenuItemIcons.clear();
             registedActivitys.clear();
         } catch (Exception e) {
             PluginError.callError(e, info);
@@ -247,6 +252,7 @@ public class PluginCompiler {
         troopJoinListener = callback.getTroopJoinListener();
         troopQuitListener = callback.getTroopQuitListener();
         troopJoinRequestListener = callback.getTroopJoinRequestListener();
+        friendRequestListener = callback.getFriendRequestListener();
         troopShutUpListener = callback.getTroopShutUpListener();
         paiYiPaiListener = callback.getPaiYiPaiListener();
 
@@ -256,6 +262,7 @@ public class PluginCompiler {
             OnTroopJoin.registerListener(troopJoinListener);
             OnTroopQuit.registerListener(troopQuitListener);
             OnTroopJoinRequest.registerListener(troopJoinRequestListener);
+            OnFriendRequest.registerListener(friendRequestListener);
             OnTroopShutUp.registerListener(troopShutUpListener);
             OnPaiYiPai.registerListener(paiYiPaiListener);
         } catch (Throwable e) {
@@ -266,7 +273,9 @@ public class PluginCompiler {
             String[] args = item.split(",");
             if (args.length >= 4) {
                 String finalMethodName = args[3];
-                OnMenuBuild.addMenuListener(item, (me.lengyu.qedge.plugin.bean.MsgData msgData, String menuKey) -> {
+                String iconPath = msgMenuItemIcons.get(item);
+                OnMenuBuild.addMenuListener(item, iconPath, () -> true,
+                        (me.lengyu.qedge.plugin.bean.MsgData msgData, String menuKey) -> {
                     if (menuKey.equals(item)) {
                         callback.invokeMsgMenuItem(finalMethodName, msgData);
                     }
@@ -283,6 +292,7 @@ public class PluginCompiler {
             OnTroopJoin.unregisterListener(troopJoinListener);
             OnTroopQuit.unregisterListener(troopQuitListener);
             OnTroopJoinRequest.unregisterListener(troopJoinRequestListener);
+            OnFriendRequest.unregisterListener(friendRequestListener);
             OnTroopShutUp.unregisterListener(troopShutUpListener);
             OnPaiYiPai.unregisterListener(paiYiPaiListener);
         } catch (Throwable e) {
@@ -354,7 +364,16 @@ public class PluginCompiler {
     }
 
     public void addMenuItem(String item) {
+        addMenuItem(item, null);
+    }
+
+    public void addMenuItem(String item, String iconPath) {
         msgMenuItem.add(item);
+        if (iconPath != null && !iconPath.trim().isEmpty()) {
+            msgMenuItemIcons.put(item, iconPath.trim());
+        } else {
+            msgMenuItemIcons.remove(item);
+        }
     }
 
     public void registerActivity(String activityClassName) {

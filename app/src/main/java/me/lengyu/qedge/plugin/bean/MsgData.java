@@ -271,8 +271,8 @@ public class MsgData {
                         com.tencent.qqnt.kernel.nativeinterface.MarketFaceElement marketFaceElement = element.marketFaceElement;
                         if (marketFaceElement != null && marketFaceElement.emojiId != null && !marketFaceElement.emojiId.isEmpty()) {
                             String emojiId = marketFaceElement.emojiId;
-                            int width = marketFaceElement.imageWidth;
-                            int height = marketFaceElement.imageHeight;
+                            int width = 200;
+                            int height = 200;
                             ArrayList<com.tencent.qqnt.kernel.nativeinterface.MarketFaceSupportSize> supportSizes = marketFaceElement.supportSize;
                             if (supportSizes != null && !supportSizes.isEmpty()) {
                                 for (com.tencent.qqnt.kernel.nativeinterface.MarketFaceSupportSize size : supportSizes) {

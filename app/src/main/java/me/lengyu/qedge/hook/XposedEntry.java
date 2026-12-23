@@ -25,6 +25,7 @@ import me.lengyu.qedge.utils.ReflectUtils;
 import me.lengyu.qedge.utils.dexkit.DexKitCache;
 import me.lengyu.qedge.utils.dexkit.DexKitFinder;
 import me.lengyu.qedge.utils.hook.HookStatusImpl;
+import me.lengyu.qedge.hook.item.DeleteFriendNotify;
 import me.lengyu.qedge.hook.kk.KKHook;
 import me.lengyu.qedge.hook.ifly.IFlyHook;
 import me.lengyu.qedge.hook.kugou.KuGouHook;
@@ -422,6 +423,7 @@ public class XposedEntry implements IXposedHookLoadPackage, IXposedHookZygoteIni
             HostInfo hostInfo = HostInfo.INSTANCE;
             HostInfo.init(hostContext);
             Parasitics.initForStubActivity(hostContext);
+            DeleteFriendNotify.INSTANCE.hookLaunchEntry(ReflectUtils.hostClassLoader);
 
             boolean cacheValid = DexKitCache.initCache();
             // 必须先注册 Hook 项：DexKitCache.expectedKeys() 从 HookRegistry 收集任务，

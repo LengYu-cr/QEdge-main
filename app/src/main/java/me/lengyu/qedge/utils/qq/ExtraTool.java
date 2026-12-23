@@ -1262,6 +1262,14 @@ public class ExtraTool {
     public static void addFriend(String targetUin, String msg, String remark) {
         try {
             String myUin = QQCurrentEnv.getCurrentUin();
+            if (targetUin == null || !targetUin.matches("\\d{5,12}")) {
+                Toasts.toast("添加好友失败: 目标 QQ 号非法(" + targetUin + ")");
+                return;
+            }
+            if (myUin == null || myUin.isEmpty()) {
+                Toasts.toast("添加好友失败: 当前账号未就绪");
+                return;
+            }
             JSONObject packet = new JSONObject();
             packet.put("1", 1986);
             packet.put("2", 5);

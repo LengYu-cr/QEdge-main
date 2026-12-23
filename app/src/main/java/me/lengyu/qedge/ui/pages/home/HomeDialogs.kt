@@ -1,6 +1,7 @@
 package me.lengyu.qedge.ui.pages.home
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Handler
@@ -65,6 +66,8 @@ import me.lengyu.qedge.utils.apng.GifToApng
 import me.lengyu.qedge.utils.apng.VideoToApng
 import me.lengyu.qedge.utils.apng.isApngFile
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
+import me.lengyu.qedge.hook.item.AutoAgreeFriend
+import me.lengyu.qedge.hook.item.DeleteFriendNotify
 import me.lengyu.qedge.hook.item.HideGroupVipBadge
 import me.lengyu.qedge.hook.item.LevelBoost
 import me.lengyu.qedge.hook.item.QLogRedirect
@@ -1073,7 +1076,7 @@ fun HomeIceBreakDialog(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                "修改后需重启 QQ 生效",
+                "修改后重新进入聊天页生效",
                 fontSize = 12.sp,
                 color = colors.textSecondary
             )
@@ -2014,8 +2017,9 @@ fun HomeRepeatModeDialog(
     keepEffect: Boolean,
     mode: Int,
     reverseAt: Boolean,
+    doubleTap: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (Boolean, Int, Boolean) -> Unit
+    onConfirm: (Boolean, Int, Boolean, Boolean) -> Unit
 ) {
     if (!show) return
 
@@ -2023,12 +2027,14 @@ fun HomeRepeatModeDialog(
     var selected by remember(keepEffect) { mutableStateOf(keepEffect) }
     var selectedMode by remember(mode) { mutableStateOf(mode) }
     var selectedReverse by remember(reverseAt) { mutableStateOf(reverseAt) }
+    var selectedDoubleTap by remember(doubleTap) { mutableStateOf(doubleTap) }
 
     GlassDialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .glassDialogSurface(RoundedCornerShape(20.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
             Text(
@@ -2107,6 +2113,34 @@ fun HomeRepeatModeDialog(
                 onClick = { selectedMode = 1 }
             )
 
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                "触发手势",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                "长按按钮始终打开操作菜单，不受此设置影响",
+                fontSize = 12.sp,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            RepeatModeOption(
+                selected = !selectedDoubleTap,
+                title = "单击复读（默认）",
+                desc = "单击一次复读按钮立即复读",
+                onClick = { selectedDoubleTap = false }
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            RepeatModeOption(
+                selected = selectedDoubleTap,
+                title = "双击复读",
+                desc = "连续双击两次复读按钮才复读，避免误触",
+                onClick = { selectedDoubleTap = true }
+            )
+
             Spacer(modifier = Modifier.height(20.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2133,7 +2167,7 @@ fun HomeRepeatModeDialog(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = { onConfirm(selected, selectedMode, selectedReverse) }
+                            onClick = { onConfirm(selected, selectedMode, selectedReverse, selectedDoubleTap) }
                         )
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
@@ -2735,7 +2769,7 @@ fun HomeSimplifyDrawerDialog(
                                 SimplifyDrawer.putRemoveIds(menuIds)
                                 ModuleConfig.putBoolean(QQSettingMeEntry.KEY_HIDE_ENTRY, selected.contains(HIDE_ENTRY_ID))
                                 onSaved(menuIds)
-                                Toasts.toast("已保存，重启QQ后生效")
+                                Toasts.toast("已保存，重新进入「我的」页生效")
                                 onDismiss()
                             }
                         )
@@ -3611,4 +3645,625 @@ private fun readApngFrameCount(file: java.io.File): Int {
         }
         1
     }.getOrDefault(1)
+}
+
+// ---------------------------------------------------------------- 好友自动同意
+
+/** QQ 等级图标：🐧=256级 👑=64级 ☀️=16级 🌙=4级 ⭐=1级，可叠加 */
+internal fun qqLevelEmoji(level: Int): String {
+    if (level <= 0) return ""
+    var rest = level
+    val penguin = rest / 256; rest %= 256
+    val crown = rest / 64; rest %= 64
+    val sun = rest / 16; rest %= 16
+    val moon = rest / 4; rest %= 4
+    return buildString {
+        repeat(penguin) { append("🐧") }
+        repeat(crown) { append("👑") }
+        repeat(sun) { append("☀️") }
+        repeat(moon) { append("🌙") }
+        repeat(rest) { append("⭐") }
+    }
+}
+
+/**
+ * 好友自动同意条件配置弹窗：多选条件（勾选的须同时满足才同意），
+ * 勾选某项后直接在本弹窗内、该行下方推出对应配置区，不跳新页面。
+ */
+@Composable
+fun HomeFriendAutoAgreeDialog(
+    show: Boolean,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit
+) {
+    if (!show) return
+
+    val colors = QEdgeTheme.colors
+    // 每次打开时从配置读初始值（show=false 时不组合，remember 会重建）
+    var keywordEnabled by remember {
+        mutableStateOf(ModuleConfig.getBoolean(AutoAgreeFriend.KEY_KEYWORD_ENABLE, false))
+    }
+    var keywords by remember {
+        mutableStateOf(ModuleConfig.getString(AutoAgreeFriend.KEY_KEYWORDS, ""))
+    }
+    var levelEnabled by remember {
+        mutableStateOf(ModuleConfig.getBoolean(AutoAgreeFriend.KEY_LEVEL_ENABLE, false))
+    }
+    var minLevel by remember {
+        mutableStateOf(ModuleConfig.getInt(AutoAgreeFriend.KEY_MIN_LEVEL, 0).toString())
+    }
+    var suspiciousEnabled by remember {
+        mutableStateOf(ModuleConfig.getBoolean(AutoAgreeFriend.KEY_SUSPICIOUS_ENABLE, false))
+    }
+    // true=仅同意正常账号，false=仅同意可疑账号
+    var suspiciousNormal by remember {
+        mutableStateOf(ModuleConfig.getBoolean(AutoAgreeFriend.KEY_SUSPICIOUS_NORMAL, true))
+    }
+    var sourceEnabled by remember {
+        mutableStateOf(ModuleConfig.getBoolean(AutoAgreeFriend.KEY_SOURCE_ENABLE, false))
+    }
+    var selectedSources by remember {
+        mutableStateOf(splitConfigList(ModuleConfig.getString(AutoAgreeFriend.KEY_SOURCES, "")).toSet())
+    }
+
+    GlassDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassDialogSurface(RoundedCornerShape(20.dp))
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Text(
+                "好友自动同意",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "勾选需要满足的条件，多个条件须同时满足；全不勾选则收到申请即同意",
+                fontSize = 12.sp,
+                color = colors.textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 1. 验证消息关键词
+            FriendAgreeConditionRow("按验证消息关键词", keywordEnabled) { keywordEnabled = it }
+            if (keywordEnabled) {
+                FriendAgreeKeywordInput(keywords) { keywords = it }
+            }
+
+            // 2. QQ 等级
+            FriendAgreeConditionRow("按 QQ 等级", levelEnabled) { levelEnabled = it }
+            if (levelEnabled) {
+                FriendAgreeLevelInput(minLevel) { minLevel = it }
+            }
+
+            // 3. 账号风险
+            FriendAgreeConditionRow("按账号风险", suspiciousEnabled) { suspiciousEnabled = it }
+            if (suspiciousEnabled) {
+                FriendAgreeSuspiciousPicker(suspiciousNormal) { suspiciousNormal = it }
+            }
+
+            // 4. 来源
+            FriendAgreeConditionRow("按申请来源", sourceEnabled) { sourceEnabled = it }
+            if (sourceEnabled) {
+                listOf("推荐联系人", "会员好友克隆", "账号查找", "QQ群", "其他").forEach { source ->
+                    FriendAgreeSourceRow(
+                        source,
+                        selected = if (source == "其他") {
+                            // 「其他」= 来源不含任何已知类别字样
+                            selectedSources.contains("其他")
+                        } else {
+                            selectedSources.contains(source)
+                        },
+                        indent = true
+                    ) { checked ->
+                        selectedSources = if (checked) selectedSources + source else selectedSources - source
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
+                        )
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text("取消", fontSize = 14.sp, color = colors.textSecondary)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AccentGreen)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                Thread {
+                                    ModuleConfig.putBoolean(AutoAgreeFriend.KEY_KEYWORD_ENABLE, keywordEnabled)
+                                    ModuleConfig.putString(AutoAgreeFriend.KEY_KEYWORDS, keywords)
+                                    ModuleConfig.putBoolean(AutoAgreeFriend.KEY_LEVEL_ENABLE, levelEnabled)
+                                    ModuleConfig.putInt(AutoAgreeFriend.KEY_MIN_LEVEL, minLevel.toIntOrNull() ?: 0)
+                                    ModuleConfig.putBoolean(AutoAgreeFriend.KEY_SUSPICIOUS_ENABLE, suspiciousEnabled)
+                                    ModuleConfig.putBoolean(AutoAgreeFriend.KEY_SUSPICIOUS_NORMAL, suspiciousNormal)
+                                    ModuleConfig.putBoolean(AutoAgreeFriend.KEY_SOURCE_ENABLE, sourceEnabled)
+                                    ModuleConfig.putString(AutoAgreeFriend.KEY_SOURCES, selectedSources.joinToString(","))
+                                }.start()
+                                onSaved()
+                            }
+                        )
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text("保存", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+/** 条件勾选行：标题 + 勾选框，勾选后下方展开配置区 */
+@Composable
+private fun FriendAgreeConditionRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = QEdgeTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { onChange(!checked) }
+            )
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FriendAgreeCheckbox(checked)
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(title, fontSize = 15.sp, color = colors.textPrimary)
+    }
+}
+
+/** 来源子选项行（缩进展示） */
+@Composable
+private fun FriendAgreeSourceRow(title: String, selected: Boolean, indent: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = QEdgeTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { onChange(!selected) }
+            )
+            .padding(start = if (indent) 34.dp else 4.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .border(
+                    1.dp,
+                    if (selected) AccentGreen else colors.textSecondary.copy(alpha = 0.35f),
+                    RoundedCornerShape(5.dp)
+                )
+                .background(if (selected) AccentGreen else Color.Transparent),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Text("✓", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(title, fontSize = 14.sp, color = colors.textPrimary)
+    }
+}
+
+@Composable
+private fun FriendAgreeCheckbox(checked: Boolean) {
+    val colors = QEdgeTheme.colors
+    Box(
+        modifier = Modifier
+            .size(20.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (checked) AccentGreen else colors.textSecondary.copy(alpha = 0.15f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (checked) {
+            Text("✓", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/** 关键词配置框：逗号分隔多个关键词 */
+@Composable
+private fun FriendAgreeKeywordInput(value: String, onChange: (String) -> Unit) {
+    val colors = QEdgeTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 34.dp, bottom = 8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.textSecondary.copy(alpha = 0.08f))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                textStyle = TextStyle(fontSize = 14.sp, color = colors.textPrimary),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(AccentGreen),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { innerTextField ->
+                    if (value.isEmpty()) {
+                        Text("多个关键词用逗号分隔，含其一即满足", fontSize = 13.sp, color = colors.textSecondary)
+                    }
+                    innerTextField()
+                }
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            "注意：若你的好友验证方式是「回答问题」，对方的回答不会出现在验证消息里（为空），此条件将不匹配、不会自动同意",
+            fontSize = 11.sp,
+            color = colors.textSecondary.copy(alpha = 0.8f)
+        )
+    }
+}
+
+/** 等级输入框：数值 + QQ 等级图标预览 */
+@Composable
+private fun FriendAgreeLevelInput(value: String, onChange: (String) -> Unit) {
+    val colors = QEdgeTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 34.dp, bottom = 8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .width(120.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.textSecondary.copy(alpha = 0.08f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                BasicTextField(
+                    value = value,
+                    onValueChange = { v -> onChange(v.filter { it.isDigit() }.take(4)) },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 14.sp, color = colors.textPrimary),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(AccentGreen),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { innerTextField ->
+                        if (value.isEmpty()) {
+                            Text("等级", fontSize = 13.sp, color = colors.textSecondary)
+                        }
+                        innerTextField()
+                    }
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            val emoji = qqLevelEmoji(value.toIntOrNull() ?: 0)
+            Text(
+                if (emoji.isEmpty()) "≥0级" else emoji,
+                fontSize = 16.sp,
+                color = colors.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            "🐧=256级 👑=64级 ☀️=16级 🌙=4级 ⭐=1级",
+            fontSize = 11.sp,
+            color = colors.textSecondary
+        )
+    }
+}
+
+/** 账号风险选项：仅正常 / 仅异常 */
+@Composable
+private fun FriendAgreeSuspiciousPicker(normalOnly: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = QEdgeTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 34.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        listOf(true to "仅同意正常账号", false to "仅同意可疑账号").forEach { (normal, label) ->
+            val selected = normalOnly == normal
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (selected) AccentGreen.copy(alpha = 0.15f) else colors.textSecondary.copy(alpha = 0.08f)
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onChange(normal) }
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    label,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    color = if (selected) AccentGreen else colors.textPrimary
+                )
+            }
+        }
+    }
+}
+
+/** 删除好友记录弹窗：展示启动对比与 onDelFriend 记录的删除好友列表 */
+@Composable
+fun HomeDeletedFriendDialog(
+    show: Boolean,
+    onDismiss: () -> Unit
+) {
+    if (!show) return
+
+    val colors = QEdgeTheme.colors
+    var records by remember {
+        mutableStateOf(
+            runCatching { DeleteFriendNotify.getDeletedFriends() }
+                .getOrDefault(emptyList<DeleteFriendNotify.DeletedFriend>())
+        )
+    }
+
+    GlassDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassDialogSurface(RoundedCornerShape(20.dp))
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .heightIn(max = 560.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "删除好友记录",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "共 ${records.size} 位好友；收到删除回调会弹出通知并标为已确认，离线检测到的标为未知",
+                        fontSize = 12.sp,
+                        color = colors.textSecondary
+                    )
+                }
+                if (records.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "清空",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    runCatching { DeleteFriendNotify.clearDeletedFriends() }
+                                    records = emptyList()
+                                }
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (records.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("暂无删除好友记录", fontSize = 14.sp, color = colors.textSecondary)
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    records.forEachIndexed { index, friend ->
+                        if (index > 0) Spacer(modifier = Modifier.height(8.dp))
+                        DeletedFriendRow(friend) {
+                            runCatching { DeleteFriendNotify.deleteDeletedFriend(friend.uin) }
+                            records = records.filterNot { it.uin == friend.uin }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AccentGreen)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
+                        )
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "关闭",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeletedFriendRow(
+    friend: DeleteFriendNotify.DeletedFriend,
+    onDelete: () -> Unit
+) {
+    val colors = QEdgeTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.textSecondary.copy(alpha = 0.08f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        DeletedFriendAvatar(friend.uin, 44.dp)
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                friend.name.ifBlank { friend.uin },
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "QQ ${friend.uin}",
+                    fontSize = 12.sp,
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    if (friend.isOnDelFriend()) "已确认删除" else "未知",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (friend.isOnDelFriend()) AccentGreen else colors.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date(friend.time)),
+                fontSize = 11.sp,
+                color = colors.textSecondary
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            "删除",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.textSecondary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDelete
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun DeletedFriendAvatar(uin: String, size: Dp) {
+    val colors = QEdgeTheme.colors
+    var bitmap by remember(uin) { mutableStateOf(DeletedFriendAvatarCache.get(uin)) }
+
+    LaunchedEffect(uin) {
+        if (bitmap != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = java.net.URL("https://q1.qlogo.cn/g?b=qq&nk=$uin&s=640")
+                    .openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                val bytes = conn.inputStream.use { it.readBytes() }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    while (bounds.outWidth / sample > 160 || bounds.outHeight / sample > 160) {
+                        sample *= 2
+                    }
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            DeletedFriendAvatarCache.put(uin, loaded)
+            bitmap = loaded
+        }
+    }
+
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = null,
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape),
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(colors.textSecondary.copy(alpha = 0.15f))
+        )
+    }
+}
+
+private object DeletedFriendAvatarCache {
+    private val cache = android.util.LruCache<String, ImageBitmap>(80)
+
+    fun get(uin: String): ImageBitmap? = cache.get(uin)
+
+    fun put(uin: String, bitmap: ImageBitmap) {
+        cache.put(uin, bitmap)
+    }
 }

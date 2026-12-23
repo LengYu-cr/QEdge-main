@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import org.json.JSONArray;
 import org.json.JSONException;
 import me.lengyu.qedge.lifecycle.DynamicActivityRegistry;
+import me.lengyu.qedge.hook.api.OnMenuBuild;
 import me.lengyu.qedge.plugin.PluginCompiler;
 import me.lengyu.qedge.plugin.bean.ForbidInfo;
 import me.lengyu.qedge.plugin.bean.FriendInfo;
@@ -121,10 +122,28 @@ public class PluginMethod {
     }
 
     public void addMenuItem(String name, String callback) {
-        addMenuItem(name, callback, null);
+        addMenuItem(name, callback, null, null);
     }
 
     public void addMenuItem(String name, String callback, int[] msgTypes) {
+        addMenuItem(name, callback, msgTypes, null);
+    }
+
+    /**
+     * 新增带自定义图标的长按菜单项（原有不带图标的重载保持不变）。
+     * iconPath 为本地图片文件绝对路径，图片不合法时自动回退默认图标。
+     */
+    public void addMenuItem(String name, String callback, String iconPath) {
+        addMenuItem(name, callback, null, iconPath);
+    }
+
+    public void addMenuItem(String name, String callback, int[] msgTypes, String iconPath) {
+        String normalizedIconPath = null;
+        if (iconPath != null) {
+            // 路径不存在、不可读或图片不合规时直接抛异常，让插件在调用处拿到明确错误
+            OnMenuBuild.validateMenuIconPath(iconPath);
+            normalizedIconPath = iconPath.trim();
+        }
         String types = "";
         if (msgTypes != null) {
             StringBuilder sb = new StringBuilder();
@@ -135,7 +154,7 @@ public class PluginMethod {
             types = sb.toString();
         }
         String item = "[QEdge]," + compiler.info.getId() + "," + name + "," + callback + "," + types;
-        compiler.addMenuItem(item);
+        compiler.addMenuItem(item, normalizedIconPath);
     }
 
     public void loadJava(String path) {
@@ -289,6 +308,16 @@ public class PluginMethod {
     /** 同意/拒绝入群申请，seq 取 joinGroupRequest 事件的 seq，reason 为拒绝理由（同意时传 ""）；返回 "ok" 或失败原因 */
     public String handleTroopJoinRequest(long seq, boolean agree, String reason) {
         return runWithErrorHandle(() -> me.lengyu.qedge.hook.api.OnTroopJoinRequest.operate(seq, agree, reason));
+    }
+
+    /** 同意好友申请（发 ReqSystemMsgAction.Friend），uin / srcId / msgTime 取 friendRequest 事件的 applicantUin / srcId / applyTime；返回 "ok" 或失败原因 */
+    public String agreeFriendRequest(String uin, int srcId, long msgTime) {
+        return runWithErrorHandle(() -> me.lengyu.qedge.hook.api.OnFriendRequest.agree(uin, srcId, msgTime));
+    }
+
+    /** 同上，msgTime 用最近一次收到该申请人申请的时间 */
+    public String agreeFriendRequest(String uin, int srcId) {
+        return agreeFriendRequest(uin, srcId, 0L);
     }
 
     public List<MemberInfo> getGroupMemberList(String group) {

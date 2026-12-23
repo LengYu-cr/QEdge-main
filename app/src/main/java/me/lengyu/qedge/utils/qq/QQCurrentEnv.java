@@ -279,13 +279,15 @@ public class QQCurrentEnv {
                     }
                 }
             }
-            if (currentUin == null || currentUin.isEmpty()) {
-                currentUin = "";
+            // 账号还没就绪时不缓存空值，否则这次取不到会一直返回空
+            if (currentUin != null && currentUin.isEmpty()) {
+                currentUin = null;
             }
+            return currentUin == null ? "" : currentUin;
         } catch (Throwable e) {
             LogUtils.e("QEdge", "getCurrentUin: " + e.getMessage());
         }
-        return currentUin;
+        return "";
     }
 
     public static String getCookieUin() {

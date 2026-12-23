@@ -3,6 +3,7 @@ package me.lengyu.qedge.plugin;
 import android.os.Looper;
 
 import me.lengyu.rbsh.engine.BshEngine;
+import me.lengyu.qedge.hook.api.OnFriendRequest;
 import me.lengyu.qedge.hook.api.OnPaiYiPai;
 import me.lengyu.qedge.hook.api.OnReceiveMsg;
 import me.lengyu.qedge.hook.api.OnSendMsg;
@@ -40,6 +41,7 @@ public class PluginCallback {
     private OnTroopJoin.TroopJoinListener troopJoinListener;
     private OnTroopQuit.TroopQuitListener troopQuitListener;
     private OnTroopJoinRequest.TroopJoinRequestListener troopJoinRequestListener;
+    private OnFriendRequest.FriendRequestListener friendRequestListener;
     private OnTroopShutUp.TroopShutUpListener troopShutUpListener;
     private OnPaiYiPai.PaiYiPaiListener paiYiPaiListener;
 
@@ -67,6 +69,11 @@ public class PluginCallback {
 
         troopJoinRequestListener = (data) -> runOnBackground(
                 "joinGroupRequest",
+                new Object[]{data}
+        );
+
+        friendRequestListener = (data) -> runOnBackground(
+                "friendRequest",
                 new Object[]{data}
         );
 
@@ -290,6 +297,7 @@ public class PluginCallback {
     public OnTroopJoin.TroopJoinListener getTroopJoinListener() { return troopJoinListener; }
     public OnTroopQuit.TroopQuitListener getTroopQuitListener() { return troopQuitListener; }
     public OnTroopJoinRequest.TroopJoinRequestListener getTroopJoinRequestListener() { return troopJoinRequestListener; }
+    public OnFriendRequest.FriendRequestListener getFriendRequestListener() { return friendRequestListener; }
     public OnTroopShutUp.TroopShutUpListener getTroopShutUpListener() { return troopShutUpListener; }
     public OnPaiYiPai.PaiYiPaiListener getPaiYiPaiListener() { return paiYiPaiListener; }
 }

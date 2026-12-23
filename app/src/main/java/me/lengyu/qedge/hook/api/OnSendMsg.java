@@ -86,6 +86,7 @@ public class OnSendMsg extends BaseApiHookItem<OnSendMsg.SendMsgListener> {
         forEachChecked(listener -> listener.onSend(contact, elements));
     }
 
+
     public interface SendMsgListener extends Listener {
         void onSend(Contact contact, ArrayList<?> elements);
     }

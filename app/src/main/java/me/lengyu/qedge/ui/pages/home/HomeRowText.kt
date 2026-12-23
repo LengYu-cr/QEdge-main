@@ -46,7 +46,7 @@ internal object HomeRowText {
     @field:RowText(title = "闪照破解", subtitle = "闪照直接查看，无需长按", card = "card_chat")
     val FLASH_PIC_BYPASS = "闪照破解"
 
-    @field:RowText(title = "表情/泡泡/视频/语音下载", subtitle = "保存至 Download/QQ/QEdge/，点击复制", card = "card_chat")
+    @field:RowText(title = "表情/泡泡/视频/语音下载", subtitle = "保存至 Download/QQ/QEdge/，点击复制", card = "card_quick_actions")
     val EMOTION_DOWNLOAD = "表情/泡泡/视频/语音下载"
 
     @field:RowText(title = "聊天记录媒体另存", subtitle = "接管聊天记录「保存媒体」，图片/视频/语音按时间命名、文件保留原名，保存到 Download/QQ（TIM 为 Download/TIM）", card = "card_chat")
@@ -55,7 +55,7 @@ internal object HomeRowText {
     @field:RowText(title = "匿名接收文件", subtitle = "点击下载按钮直接下载到 Tencent/QQfile_recv（TIM 为 TIMfile_recv），不弹确认；APK 自动还原为 .apk，重名自动加序号", card = "card_chat")
     val ANONYMOUS_FILE_RECEIVE = "匿名接收文件"
 
-    @field:RowText(title = "原生表情包下载", subtitle = "解除限制，开启QQ自带的表情包下载通道。但是会让图片带上[超级QQ秀表情]标签", card = "card_chat")
+    @field:RowText(title = "原生表情包下载", subtitle = "解除限制，开启QQ自带的表情包下载通道。但是会让图片带上[超级QQ秀表情]标签", card = "card_quick_actions")
     val NATIVE_EMOTION_DOWNLOAD = "原生表情包下载"
 
     @field:RowText(title = "视频转泡泡消息", subtitle = "发送视频时，自动替换为泡泡", card = "card_chat")
@@ -79,17 +79,15 @@ internal object HomeRowText {
     @field:RowText(title = "消息复读", subtitle = "点击可复读，长按可复制链接、查看原始消息、解析视频分享链接", card = "card_chat")
     val REPEAT_MSG = "消息复读"
 
-    @field:RowText(title = "复读方式", subtitle = "点击选择：直接复读，或保留原消息气泡、字体等特效的复读", card = "card_chat")
+    @field:RowText(title = "复读方式", subtitle = "点击选择复读内容、单击/双击触发手势与按钮显示方式", card = "card_chat")
     val REPEAT_MODE = "复读方式"
 
-    @field:RowText(title = "灰字消息删除", subtitle = "长按灰字提示（如加入群聊、撤回提示）弹出操作，可删除该条消息", card = "card_chat")
+    @field:RowText(title = "灰字消息删除", subtitle = "长按灰字提示（如加入群聊、撤回提示）弹出操作，可删除该条消息", card = "card_quick_actions")
     val GRAY_TIP_DELETE = "灰字消息删除"
-
-    @field:RowText(title = "好友多选删除", subtitle = "长按联系人页右上角「添加」按钮进入好友管理；点击本行也可直接打开", card = "card_chat")
-    val FRIEND_MANAGE = "好友多选删除"
 
     @field:RowText(title = "AI表情标签", subtitle = "发送纯表情包时自动带上AI表情标签", card = "card_chat")
     val EMOTION_AI_TAG = "AI表情标签"
+
 
     @field:RowText(title = "篡改发送图片比例", subtitle = "修改发送图片的宽高比例，点击配置", card = "card_chat")
     val IMAGE_RATIO = "篡改发送图片比例"
@@ -112,8 +110,22 @@ internal object HomeRowText {
     @field:RowText(title = "解除输入框字数上限", subtitle = "解除聊天输入框字数限制，可输入超长文本（重启QQ生效）", card = "card_chat")
     val FORCE_INPUT_NO_LIMIT = "解除输入框字数上限"
 
-    @field:RowText(title = "强制显示输入框全屏按钮", subtitle = "强制全屏输入按钮始终显示，不随行数隐藏", card = "card_chat")
+    @field:RowText(title = "强制显示输入框全屏按钮", subtitle = "强制全屏输入按钮始终显示，不随行数隐藏", card = "card_quick_actions")
     val FORCE_FULLSCREEN_BTN = "强制显示输入框全屏按钮"
+
+    // ==================== 好友功能 ====================
+
+    @field:RowText(title = "好友功能", subtitle = "好友管理、删除通知、自动同意等", card = "card_friend", cardHeader = true)
+    val CARD_FRIEND = "好友功能"
+
+    @field:RowText(title = "好友多选删除", subtitle = "长按联系人页右上角「添加」按钮进入好友管理；点击本行也可直接打开", card = "card_friend")
+    val FRIEND_MANAGE = "好友多选删除"
+
+    @field:RowText(title = "删除好友通知", subtitle = "收到删除好友回调时弹出QQ通知，点击查看所有删除好友列表", card = "card_friend")
+    val DELETE_FRIEND_NOTIFY = "删除好友通知"
+
+    @field:RowText(title = "好友自动同意", subtitle = "收到好友申请时按条件自动同意，点击配置条件", card = "card_friend")
+    val FRIEND_AUTO_AGREE = "好友自动同意"
 
     // ==================== QQ净化 ====================
 
@@ -171,7 +183,7 @@ internal object HomeRowText {
     @field:RowText(title = "解除QQ收藏预览/分享拦截", subtitle = "清除收藏的安全打击标记，受限收藏不再提示「该收藏暂不支持预览」，可正常预览、分享和发送", card = "card_system")
     val FAV_UNLOCK_PREVIEW = "解除QQ收藏预览/分享拦截"
 
-    @field:RowText(title = "收藏语音长按导出", subtitle = "收藏列表或语音详情页长按语音条，自动把语音保存到 QEdge/Ptts 目录并提示路径", card = "card_system")
+    @field:RowText(title = "收藏语音长按导出", subtitle = "收藏列表或语音详情页长按语音条，自动把语音保存到 QEdge/Ptts 目录并提示路径", card = "card_quick_actions")
     val FAV_AUDIO_EXPORT = "收藏语音长按导出"
 
     @field:RowText(title = "收藏语音多选发送", subtitle = "收藏里勾选语音后发送，由本模块取音频文件直接发出，不再提示「该类型暂不支持发送」", card = "card_system")
@@ -312,7 +324,10 @@ internal object HomeRowText {
     @field:RowText(title = "绕过资料卡封禁", subtitle = "强制显示被封禁用户的 QQ 资料卡主页，绕过封禁拦截弹窗", card = "card_system")
     val BYPASS_PROFILE_BAN = "绕过资料卡封禁"
 
-    @field:RowText(title = "QLog日志重定向/拦截", subtitle = "QQ日志拦截或重定向，点击选择模式", card = "card_system")
+    @field:RowText(title = "查看被封禁群聊", subtitle = "解除被封禁群聊无法进入查看资料的限制（仅QQ）", card = "card_system")
+    val ALLOW_VIEW_BLOCKED_TROOP = "查看被封禁群聊"
+
+    @field:RowText(title = "QLog日志重定向/拦截", subtitle = "QQ日志拦截或重定向，点击选择模式", card = "card_quick_actions")
     val QLOG_REDIRECT = "QLog日志重定向/拦截"
 
     @field:RowText(title = "强制模块Toast", subtitle = "接管QQ原生Toast，改用模块样式弹出提示", card = "card_system")
@@ -335,7 +350,7 @@ internal object HomeRowText {
     @field:RowText(title = "恢复备份", subtitle = "选择备份 zip，校验为 QEdge 数据后覆盖写回模块数据目录（不删除已有文件）", card = "card_module_config")
     val DATA_RESTORE = "恢复备份"
 
-    @field:RowText(title = "聊天页脚本菜单入口", subtitle = "长按聊天页对应按钮打开脚本菜单（重启QQ生效），点击更改", card = "card_module_config")
+    @field:RowText(title = "聊天页脚本菜单入口", subtitle = "长按聊天页对应按钮打开脚本菜单（重新进入聊天页生效），点击更改", card = "card_module_config")
     val CHAT_SCRIPT_ENTRY = "聊天页脚本菜单入口"
 
     @field:RowText(title = "综合面板（表情/语音/视频）", subtitle = "打开后长按聊天页对应按钮打开综合面板", card = "card_module_config")

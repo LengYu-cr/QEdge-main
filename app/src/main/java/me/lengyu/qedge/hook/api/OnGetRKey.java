@@ -74,7 +74,6 @@ public class OnGetRKey extends BaseApiHookItem<Listener> {
     private void parseRKey(JSONObject json) {
         try {
             if (!json.has("4")) {
-                LogUtils.e("OnGetRKey", "json doesn't have key '4'");
                 return;
             }
 

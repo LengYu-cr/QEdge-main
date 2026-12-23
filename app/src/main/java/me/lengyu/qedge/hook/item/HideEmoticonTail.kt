@@ -40,7 +40,11 @@ object HideEmoticonTail : BaseSwitchHookItem(), DexKitTask {
     /** 尾标 Holder 所在包（包名未混淆） */
     private const val TAIL_PACKAGE = "com.tencent.mobileqq.aio.msglist.holder.component.msgtail"
 
-    private fun isEnabled() = ModuleConfig.getBoolean(KEY_ENABLE, false)
+    /** 「原生表情包下载」的开关键：两者同开时尾标会在绑定中反复改可见性，这里让它优先 */
+    private const val KEY_NATIVE_EMOTION_DOWNLOAD = "native_emotion_download"
+
+    private fun isEnabled() =
+        ModuleConfig.getBoolean(KEY_ENABLE, false) && !ModuleConfig.getBoolean(KEY_NATIVE_EMOTION_DOWNLOAD, false)
 
     override fun isApplicable(): Boolean = HostInfo.isQQ
 
@@ -107,32 +111,34 @@ object HideEmoticonTail : BaseSwitchHookItem(), DexKitTask {
         }
     }
 
-    /** Holder 里的尾标文字控件（不按字段名找，按类型） */
-    private fun textViewOf(holder: Any): TextView? {
-        var current: Class<*>? = holder.javaClass
-        while (current != null) {
-            for (field in current.declaredFields) {
-                if (field.type == TextView::class.java) {
-                    field.isAccessible = true
-                    return runCatching { field.get(holder) as? TextView }.getOrNull()
-                }
-            }
-            current = current.superclass
-        }
-        return null
+    /** Holder 里的尾标文字控件（不按字段名找，按类型）；按类缓存字段，避免每次绑定 getDeclaredFields */
+    private fun textViewOf(holder: Any): TextView? = cachedField(holder.javaClass, TextView::class.java)?.let { field ->
+        runCatching { field.get(holder) as? TextView }.getOrNull()
     }
 
-    /** RecyclerView.ViewHolder.itemView（androidx 字段，未混淆） */
-    private fun itemViewOf(holder: Any): View? {
-        var current: Class<*>? = holder.javaClass
-        while (current != null) {
-            val field = runCatching { current.getDeclaredField("itemView") }.getOrNull()
-            if (field != null) {
-                field.isAccessible = true
-                return runCatching { field.get(holder) as? View }.getOrNull()
+    /** RecyclerView.ViewHolder.itemView（androidx 字段，未混淆）；按类缓存 */
+    private fun itemViewOf(holder: Any): View? = cachedField(holder.javaClass, View::class.java, "itemView")?.let { field ->
+        runCatching { field.get(holder) as? View }.getOrNull()
+    }
+
+    private val fieldCache = java.util.concurrent.ConcurrentHashMap<Pair<Class<*>, String>, Any>()
+    private val FIELD_NOT_FOUND = Any()
+
+    /** 在类层级里找第一个类型匹配（指定名字时同时按名匹配）的字段，结果按类缓存 */
+    private fun cachedField(clazz: Class<*>, type: Class<*>, name: String? = null): java.lang.reflect.Field? {
+        val key = clazz to (name ?: type.name)
+        val cached = fieldCache[key]
+        if (cached != null) return if (cached === FIELD_NOT_FOUND) null else cached as java.lang.reflect.Field
+        var found: java.lang.reflect.Field? = null
+        var current: Class<*>? = clazz
+        while (current != null && found == null) {
+            found = current.declaredFields.firstOrNull { f ->
+                if (name == null) f.type == type else f.name == name && type.isAssignableFrom(f.type)
             }
             current = current.superclass
         }
-        return null
+        found?.isAccessible = true
+        fieldCache.putIfAbsent(key, found ?: FIELD_NOT_FOUND)
+        return found
     }
 }

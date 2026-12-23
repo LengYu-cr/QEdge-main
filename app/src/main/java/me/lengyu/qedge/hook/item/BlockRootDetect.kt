@@ -205,7 +205,6 @@ object BlockRootDetect : BaseApiHookItem<Listener>(), DexKitTask {
                 LogUtils.e(TAG, "未命中方法: $key")
                 return
             }
-            var hooked = 0
             for (method in methods) {
                 try {
                     if (method.returnType == Void.TYPE) continue
@@ -217,12 +216,10 @@ object BlockRootDetect : BaseApiHookItem<Listener>(), DexKitTask {
                             LogUtils.e(TAG, "$key hook error: ${t.message}")
                         }
                     }
-                    hooked++
                 } catch (t: Throwable) {
                     LogUtils.e(TAG, "$key hook failed: ${t.message}")
                 }
             }
-            LogUtils.d(TAG, "$key 命中=${methods.size} 已hook=$hooked")
         } catch (t: Throwable) {
             LogUtils.e(TAG, "hookAllMatches($key) error: ${t.message}")
         }

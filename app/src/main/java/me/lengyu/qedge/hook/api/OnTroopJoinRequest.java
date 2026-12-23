@@ -100,14 +100,12 @@ public class OnTroopJoinRequest extends BaseApiHookItem<OnTroopJoinRequest.Troop
         ClassLoader classLoader = IKernelGroupListener.class.getClassLoader();
         IKernelGroupListener listener = (IKernelGroupListener) Proxy.newProxyInstance(
                 classLoader, new Class<?>[]{IKernelGroupListener.class}, NOTITY_HANDLER);
-        long handle = groupService.addKernelGroupListener(listener);
-        LogUtils.i(TAG, "kernel group listener registered, handle=" + handle);
+        groupService.addKernelGroupListener(listener);
 
         // api 层群服务（接口混淆名 z），operateSysNotifyV2 在它上面
         try {
             Method getGroupService = IKernelService.class.getMethod("getGroupService");
             apiGroupService = getGroupService.invoke(kernelService);
-            LogUtils.i(TAG, "api group service: " + (apiGroupService == null ? "null" : apiGroupService.getClass().getName()));
         } catch (Throwable e) {
             LogUtils.e(TAG, "get api group service failed: " + e.getMessage());
         }
@@ -169,7 +167,6 @@ public class OnTroopJoinRequest extends BaseApiHookItem<OnTroopJoinRequest.Troop
         synchronized (pending) {
             pending.put(seq, item);
         }
-        LogUtils.i(TAG, "join request [" + source + "] " + describe(item));
 
         Object actionUser = ReflectUtils.getFieldValue(item, "actionUser");
         Object user1 = ReflectUtils.getFieldValue(item, "user1");
@@ -221,21 +218,6 @@ public class OnTroopJoinRequest extends BaseApiHookItem<OnTroopJoinRequest.Troop
                     applicantNick, level, inviterUid, inviterNick, postScript, applyTime);
             INSTANCE.notifyListeners(data);
         });
-    }
-
-    private static String describe(Object item) {
-        StringBuilder sb = new StringBuilder("type=").append(enumName(ReflectUtils.getFieldValue(item, "type")))
-                .append(" status=").append(enumName(ReflectUtils.getFieldValue(item, "status")))
-                .append(" seq=").append(longValue(ReflectUtils.getFieldValue(item, "seq")))
-                .append(" group=").append(longValue(ReflectUtils.getFieldValue(ReflectUtils.getFieldValue(item, "group"), "groupCode")))
-                .append(" actionUser=").append(uidOf(ReflectUtils.getFieldValue(item, "actionUser"), null))
-                .append('(').append(nickOf(ReflectUtils.getFieldValue(item, "actionUser"), null)).append(')')
-                .append(" user1=").append(uidOf(ReflectUtils.getFieldValue(item, "user1"), null))
-                .append('(').append(nickOf(ReflectUtils.getFieldValue(item, "user1"), null)).append(')')
-                .append(" user2=").append(uidOf(ReflectUtils.getFieldValue(item, "user2"), null))
-                .append('(').append(nickOf(ReflectUtils.getFieldValue(item, "user2"), null)).append(')')
-                .append(" postScript=").append(str(ReflectUtils.getFieldValue(item, "postScript")));
-        return sb.toString();
     }
 
     // ---------------------------------------------------------------- 同意 / 拒绝

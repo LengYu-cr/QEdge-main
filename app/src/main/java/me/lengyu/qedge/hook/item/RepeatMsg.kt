@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.R
@@ -60,10 +61,20 @@ class RepeatMsg : BaseSwitchHookItem() {
 
         /** 反向复读：短按复读带 @ 的消息时，把原来的 @ 替换成艾特对方 */
         private const val CFG_REVERSE_AT = "repeat_reverse_at"
+        /** 触发手势：false = 单击复读（默认），true = 双击复读 */
+        private const val CFG_DOUBLE_TAP = "repeat_double_tap"
         private const val MODE_NATIVE = 1
         // setTag(int, Object) 的 key 必须是本应用资源 id，否则会抛
         // "The key must be an application-specific resource id."
         private val ICON_TAG_KEY = R.id.repeat_icon_tag
+        /** 模板根布局上挂的覆盖层（右下方按钮） */
+        private val OVERLAY_TAG_KEY = R.id.repeat_overlay_tag
+        /** 根布局原来的 paddingBottom，撤掉覆盖层时还原 */
+        private val PADDING_TAG_KEY = R.id.repeat_padding_tag
+        /** 覆盖层挂法：根布局是 FrameLayout */
+        private const val MODE_FRAME = 0
+        /** 覆盖层挂法：根布局是竖向 LinearLayout，按钮直接作为最后一行 */
+        private const val MODE_ROW = 1
 
         /** 自定义图标路径/修改时间的校验间隔：高频回调里不每次都碰文件系统 */
         private const val ICON_CHECK_INTERVAL_MS = 1000L
@@ -215,6 +226,8 @@ class RepeatMsg : BaseSwitchHookItem() {
         private var cachedBubbleBindMethod: Method? = null
         @Volatile
         private var bubbleBindSearched = false
+        /** onBubbleBound 钩子是否已装上；装上后 P1 的 0×0 槽位交给它处理 */
+        private var bubbleFallbackInstalled = false
 
         /** 气泡 VB 的状态回调（框架方法名，不混淆），P1 不跑的消息用它兜底 */
         @Synchronized
@@ -244,6 +257,11 @@ class RepeatMsg : BaseSwitchHookItem() {
         /** 短按复读是否启用反向复读（原消息有 @ 时改为艾特对方）：默认关闭 */
         fun reverseAtEnabled(): Boolean {
             return ModuleConfig.getBoolean(CFG_REVERSE_AT, false)
+        }
+
+        /** 是否使用双击触发复读：默认关闭（单击复读） */
+        fun doubleTapEnabled(): Boolean {
+            return ModuleConfig.getBoolean(CFG_DOUBLE_TAP, false)
         }
 
         @Synchronized
@@ -278,6 +296,7 @@ class RepeatMsg : BaseSwitchHookItem() {
     }
 
     private var lastClickTime = 0L
+    private val doubleTapTimes = java.util.WeakHashMap<View, Long>()
 
     override fun onInit(): Boolean {
         return true
@@ -302,6 +321,7 @@ class RepeatMsg : BaseSwitchHookItem() {
                 if (bubbleBind == null) {
                     LogUtils.e(TAG, "bubble handleUIState not found, fallback disabled")
                 } else {
+                    bubbleFallbackInstalled = true
                     bubbleBind.hookAfter { param ->
                         onBubbleBound(param)
                     }
@@ -353,15 +373,14 @@ class RepeatMsg : BaseSwitchHookItem() {
             }
 
             // 槽位有尺寸：直接留在 QQ +1 原生位置（气泡右侧），不做平移 —— 以前这样所有消息都能显示。
-            // 槽位 0×0（这类消息本身不显示 +1）：塞进气泡内容流末尾，即显示在消息下方。
+            // 槽位 0×0（这类消息本身不显示 +1）：交给 onBubbleBound 放到气泡右下方的覆盖层，
+            // 它能拿到条目根布局；只有 onBubbleBound 没装上时才在这里按父链猜根布局。
             icon.post {
-                val bubble = (slot.parent as? ViewGroup)?.let { findBubbleInTemplate(it, 0) }
                 if (slot.width > 0 && slot.height > 0) return@post
-                if (bubble == null || icon.parent === bubble) return@post
-                (icon.parent as? ViewGroup)?.removeView(icon)
-                val density = bubble.resources.displayMetrics.density
-                val size = (25 * density).toInt()
-                bubble.addView(icon, ViewGroup.LayoutParams(size, size))
+                if (bubbleFallbackInstalled) return@post
+                val bubble = (slot.parent as? ViewGroup)?.let { findBubbleInTemplate(it, 0) } ?: return@post
+                val itemRoot = findItemRoot(slot) ?: return@post
+                relocateToOverlay(itemRoot, bubble, icon, msgRecord)
             }
         } catch (e: Exception) {
             LogUtils.e(TAG, "onHandleIntent: ${e.message}")
@@ -388,29 +407,116 @@ class RepeatMsg : BaseSwitchHookItem() {
             } ?: return
             val root = rootField.get(vb) as? ViewGroup ?: return
 
-            // 延迟到当前帧绑定结束再判断，P1 已在槽位挂过按钮的消息直接跳过，避免出现两个
+            // 延迟到当前帧绑定结束再判断，保证 QQ 自己的状态设置已经完成。
             root.post {
                 if (root.width == 0 || root.height == 0) return@post
-                if (hasOwnIcon(root, 0)) return@post
-                val bubble = findBubbleInTemplate(root, 0) ?: return@post
-                val icon = ensureOwnIcon(bubble)
-                applyRepeatButton(icon, msgRecord)
+                val bubble = findBubbleInTemplate(root, 0)
+
+                // 模板之前挂过覆盖层（宿主可能是根布局，也可能是气泡容器）：按钮还在里面就按当前气泡
+                // 重新定位；被 P1 搬回槽位则撤掉
+                val existing = findOwnIconView(root, 0)
+                val holder = root.getTag(OVERLAY_TAG_KEY) as? OverlayHolder
+                    ?: (existing?.parent as? ViewGroup)?.getTag(OVERLAY_TAG_KEY) as? OverlayHolder
+                if (holder != null) {
+                    if (holder.icon.parent !== holder.container) {
+                        detachOverlay(holder.host)
+                        return@post
+                    }
+                    holder.bubble = bubble
+                    positionOverlay(holder)
+                    applyRepeatButton(holder.icon, msgRecord)
+                    return@post
+                }
+
+                // 已经有按钮：在 +1 槽位里（P1 或上一次兜底放的）就留在原生位置，等布局给它尺寸；
+                // 模板会被别的消息回收复用，按钮上的消息引用必须每次绑定都刷新，否则会复读成上一条
+                if (existing != null) {
+                    applyRepeatButton(existing, msgRecord)
+                    (existing.parent as? ViewGroup)?.takeIf { it.getTag(ICON_TAG_KEY) is OwnIcon }?.let { slot ->
+                        // QQ 刷新状态时会把这条消息的 +1 槽位重新设成 GONE/0×0（例如发完复读后它不再是
+                        // 最后一条），按钮在槽位里跟着消失；这里重新撑开槽位
+                        if (slot.visibility != View.VISIBLE || slot.width == 0 || slot.height == 0) {
+                            slot.visibility = View.VISIBLE
+                            slot.layoutParams?.let { lp ->
+                                if (lp.width == 0 || lp.height == 0) {
+                                    lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                                    slot.layoutParams = lp
+                                }
+                            }
+                            requestSlotLayout(slot)
+                        }
+                        return@post
+                    }
+                    if (existing.width > 0 && existing.height > 0) return@post
+                    if (bubble != null) relocateToOverlay(root, bubble, existing, msgRecord)
+                    return@post
+                }
+
+                // P1 不处理的消息：模板里其实还留着 QQ 的 +1 槽位（FrameLayout，因为图标 GONE 被量成 0×0），
+                // 把按钮放进去撑开，就是气泡右侧的原生位置；找不到槽位才退回气泡右下方的覆盖层
+                val slot = if (bubble != null) findEmptySlot(root, bubble) else null
+                if (slot != null) {
+                    val icon = ensureOwnIcon(slot)
+                    applyRepeatButton(icon, msgRecord)
+                    requestSlotLayout(slot)
+                    return@post
+                }
+                if (bubble == null) return@post
+                relocateToOverlay(root, bubble, createOwnIcon(root.context), msgRecord)
             }
         } catch (e: Exception) {
             LogUtils.e(TAG, "onBubbleBound: ${e.message}")
         }
     }
 
-    /** 视图树里是否已经有我们挂的按钮 */
-    private fun hasOwnIcon(parent: ViewGroup, depth: Int): Boolean {
-        if (depth > 10) return false
-        if (parent.getTag(ICON_TAG_KEY) is OwnIcon) return true
+    /**
+     * 找模板里空着的 +1 槽位：根布局的直接子 FrameLayout，可见但 0×0（里面的 QQ 图标是 GONE），
+     * 左边缘贴着气泡右边缘。这类消息 QQ 不会跑 P1 组件，只能由我们往槽位里放按钮。
+     */
+    private fun findEmptySlot(root: ViewGroup, bubble: ViewGroup): ViewGroup? {
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i) as? FrameLayout ?: continue
+            if (child.visibility != View.VISIBLE || child.width > 0 || child.height > 0) continue
+            // 收到的消息槽位在气泡右侧，自己发的在左侧；都贴着气泡下半部分
+            val besideBubble = Math.abs(child.left - bubble.right) <= 4 || Math.abs(child.right - bubble.left) <= 4
+            if (!besideBubble || child.top < bubble.top + bubble.height / 2) continue
+            // 槽位里只应该有 QQ 自己的 +1 图标
+            if (child.childCount > 1) continue
+            if (child.childCount == 1 && child.getChildAt(0) !is ImageView) continue
+            return child
+        }
+        return null
+    }
+
+    /** 让模板重新测量，把 0×0 的槽位撑回正常尺寸 */
+    private fun requestSlotLayout(slot: View) {
+        var current: View? = slot
+        var depth = 0
+        while (current != null && depth < 3) {
+            current.requestLayout()
+            current = current.parent as? View
+            depth++
+        }
+    }
+
+    /**
+     * 找到我们已经挂的按钮本体：OwnIcon 标记在按钮自身或它的父容器上；
+     * applyRepeatButton 之后按钮自身的标记会变成 RepeatTag，也要认。
+     */
+    private fun findOwnIconView(parent: ViewGroup, depth: Int): ImageView? {
+        if (depth > 10) return null
+        (parent.getTag(ICON_TAG_KEY) as? OwnIcon)?.let { return it.view }
         for (i in 0 until parent.childCount) {
             val child = parent.getChildAt(i) ?: continue
-            if (child.getTag(ICON_TAG_KEY) is OwnIcon) return true
-            if (child is ViewGroup && hasOwnIcon(child, depth + 1)) return true
+            if (child is ImageView) {
+                val tag = child.getTag(ICON_TAG_KEY)
+                if (tag is RepeatTag) return child
+                (tag as? OwnIcon)?.let { return it.view }
+            }
+            if (child is ViewGroup) findOwnIconView(child, depth + 1)?.let { return it }
         }
-        return false
+        return null
     }
 
     /** 在 TemplateLayout 里找气泡本体 BubbleLayoutCompatPress */
@@ -428,25 +534,257 @@ class RepeatMsg : BaseSwitchHookItem() {
         return null
     }
 
+    /** 沿父链向上，找到 RecyclerView 直接持有的那一层，即消息条目的根布局；找不到返回 null */
+    private fun findItemRoot(start: View): ViewGroup? {
+        var current: View = start
+        var depth = 0
+        while (depth < 12) {
+            val lpName = current.layoutParams?.javaClass?.name ?: ""
+            if (lpName.contains("RecyclerView")) return current as? ViewGroup
+            val parent = current.parent as? View ?: return null
+            if (isRecyclerView(parent)) return current as? ViewGroup
+            current = parent
+            depth++
+        }
+        return null
+    }
+
+    private fun isRecyclerView(view: View): Boolean {
+        var c: Class<*>? = view.javaClass
+        var depth = 0
+        while (c != null && depth < 6) {
+            if (c.name.contains("RecyclerView")) return true
+            c = c.superclass
+            depth++
+        }
+        return false
+    }
+
+    private fun createOwnIcon(context: Context): ImageView = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        isClickable = true
+        isLongClickable = true
+    }
+
     /** 在 +1 槽位里放自己的复读按钮（首次创建，后续复用） */
     private fun ensureOwnIcon(slot: ViewGroup): ImageView {
-        (slot.getTag(ICON_TAG_KEY) as? OwnIcon)?.let { return it.view }
-
         val density = slot.resources.displayMetrics.density
         val size = (25 * density).toInt()
-
-        val icon = ImageView(slot.context).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            isClickable = true
-        }
         val lp: ViewGroup.LayoutParams = when (slot) {
             is FrameLayout -> FrameLayout.LayoutParams(size, size, Gravity.CENTER)
             else -> ViewGroup.LayoutParams(size, size)
         }
+
+        (slot.getTag(ICON_TAG_KEY) as? OwnIcon)?.let { own ->
+            val view = own.view
+            // 上一条消息没有可用槽位时按钮被搬到了覆盖层；这条消息槽位可用，搬回来
+            if (view.parent !== slot) {
+                // 覆盖层挂在按钮父容器（或其父容器）上，找到持有者后撤掉
+                val parent = view.parent as? ViewGroup
+                val host = listOfNotNull(parent, parent?.parent as? ViewGroup)
+                    .firstOrNull { it.getTag(OVERLAY_TAG_KEY) is OverlayHolder }
+                host?.let { detachOverlay(it) }
+                parent?.removeView(view)
+                slot.addView(view, lp)
+            }
+            return view
+        }
+
+        val icon = createOwnIcon(slot.context)
         slot.addView(icon, lp)
         slot.setTag(ICON_TAG_KEY, OwnIcon(icon))
         icon.setTag(ICON_TAG_KEY, OwnIcon(icon))
         return icon
+    }
+
+    /** 覆盖层：挂在条目根布局上的透明 FrameLayout，按钮放在气泡右下方 */
+    /**
+     * 覆盖层。两种挂法：
+     * - FRAME：根布局是 FrameLayout，底部补 padding 留出一条带子，透明容器铺满根布局，按钮按绝对位置放；
+     * - ROW：根布局是竖向 LinearLayout，按钮作为最后一行靠右放，不需要 padding。
+     */
+    private class OverlayHolder(val host: ViewGroup, val container: ViewGroup, var icon: ImageView, val mode: Int) {
+        var bubble: ViewGroup? = null
+        var layoutListener: View.OnLayoutChangeListener? = null
+    }
+
+    /**
+     * 把按钮放到气泡右下方的覆盖层里。透明容器不参与兄弟 View 的测量，卡片内部布局不受影响；
+     * 按钮右边缘与气泡右边缘对齐。宿主既不是 FrameLayout 也不是竖向 LinearLayout 时返回 null。
+     */
+    private fun attachOverlay(host: ViewGroup, bubble: ViewGroup, icon: ImageView): OverlayHolder? {
+        val mode = when {
+            host is FrameLayout -> MODE_FRAME
+            host is LinearLayout && host.orientation == LinearLayout.VERTICAL -> MODE_ROW
+            else -> {
+                LogUtils.e(TAG, "attachOverlay: host is ${host.javaClass.name} (${chainNames(host)}), fallback to bubble")
+                return null
+            }
+        }
+        val density = host.resources.displayMetrics.density
+        val size = (25 * density).toInt()
+        val gap = (4 * density).toInt()
+
+        if (mode == MODE_FRAME) {
+            // 宿主底部留出一条 (size + 2*gap) 高的带子放按钮；记录原 padding 以便撤掉时还原
+            if (host.getTag(PADDING_TAG_KEY) == null) {
+                host.setTag(PADDING_TAG_KEY, host.paddingBottom)
+                host.clipToPadding = false
+            }
+            val baseBottom = host.getTag(PADDING_TAG_KEY) as Int
+            val wantedBottom = baseBottom + size + gap * 2
+            if (host.paddingBottom != wantedBottom) {
+                host.setPadding(host.paddingLeft, host.paddingTop, host.paddingRight, wantedBottom)
+            }
+        }
+
+        var holder = host.getTag(OVERLAY_TAG_KEY) as? OverlayHolder
+        if (holder == null) {
+            val container: ViewGroup = if (mode == MODE_FRAME) {
+                FrameLayout(host.context).apply {
+                    clipChildren = false
+                    clipToPadding = false
+                    isClickable = false
+                    isFocusable = false
+                }.also {
+                    host.addView(it, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    ))
+                }
+            } else host
+            val created = OverlayHolder(host, container, icon, mode)
+            created.layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                positionOverlay(created)
+            }
+            host.addOnLayoutChangeListener(created.layoutListener)
+            host.setTag(OVERLAY_TAG_KEY, created)
+            container.setTag(ICON_TAG_KEY, OwnIcon(icon))
+            holder = created
+        }
+        holder.icon = icon
+        holder.bubble = bubble
+        if (icon.parent !== holder.container) {
+            (icon.parent as? ViewGroup)?.removeView(icon)
+            if (mode == MODE_FRAME) {
+                holder.container.addView(icon, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START))
+            } else {
+                holder.container.addView(icon, LinearLayout.LayoutParams(size, size).apply {
+                    gravity = Gravity.END
+                    topMargin = (2 * density).toInt()
+                })
+            }
+        }
+        positionOverlay(holder)
+        return holder
+    }
+
+    /** 根布局到 RecyclerView 的父链类名，排查布局结构用 */
+    private fun chainNames(root: View): String {
+        val names = ArrayList<String>(6)
+        var current: View? = root
+        var depth = 0
+        while (current != null && depth < 8) {
+            names += current.javaClass.simpleName
+            current = current.parent as? View
+            depth++
+        }
+        return names.joinToString("<")
+    }
+
+    /** 按当前气泡位置定位按钮：右边缘对齐气泡右边缘，FRAME 模式纵向放在宿主底部留白带里 */
+    private fun positionOverlay(holder: OverlayHolder) {
+        val host = holder.host
+        val bubble = holder.bubble ?: return
+        val density = host.resources.displayMetrics.density
+        val size = (25 * density).toInt()
+        val gap = (4 * density).toInt()
+        val offset = offsetInRoot(host, bubble)
+        // 气泡宽度为 0（找到的是空壳容器）时对齐宿主右侧
+        val rightInHost = if (offset != null && bubble.width > 0) {
+            offset[0] + bubble.width
+        } else {
+            host.width - host.paddingRight - (16 * density).toInt()
+        }
+        val minLeft = host.paddingLeft
+        val maxLeft = (host.width - host.paddingRight - size).coerceAtLeast(minLeft)
+        val left = (rightInHost - size).coerceIn(minLeft, maxLeft)
+
+        when (holder.mode) {
+            MODE_FRAME -> {
+                val top = host.height - host.paddingBottom + gap
+                val lp = holder.icon.layoutParams as? FrameLayout.LayoutParams ?: return
+                if (lp.leftMargin != left || lp.topMargin != top) {
+                    lp.leftMargin = left
+                    lp.topMargin = top
+                    holder.icon.layoutParams = lp
+                }
+            }
+            else -> {
+                val lp = holder.icon.layoutParams as? LinearLayout.LayoutParams ?: return
+                val rightMargin = (host.width - host.paddingRight - rightInHost).coerceAtLeast(0)
+                if (lp.rightMargin != rightMargin) {
+                    lp.rightMargin = rightMargin
+                    holder.icon.layoutParams = lp
+                }
+            }
+        }
+    }
+
+    /** view 左上角在 root 坐标系里的位置；view 不在 root 下面返回 null */
+    private fun offsetInRoot(root: View, view: View): IntArray? {
+        var current: View? = view
+        var left = 0
+        var top = 0
+        var depth = 0
+        while (current != null && current !== root && depth < 12) {
+            left += current.left
+            top += current.top
+            current = current.parent as? View
+            depth++
+        }
+        return if (current === root) intArrayOf(left, top) else null
+    }
+
+    /** 撤掉覆盖层并还原宿主 padding（按钮被 P1 搬回槽位时调用） */
+    private fun detachOverlay(host: ViewGroup) {
+        val holder = host.getTag(OVERLAY_TAG_KEY) as? OverlayHolder ?: return
+        holder.layoutListener?.let { host.removeOnLayoutChangeListener(it) }
+        if (holder.mode == MODE_FRAME) {
+            (holder.container.parent as? ViewGroup)?.removeView(holder.container)
+            (host.getTag(PADDING_TAG_KEY) as? Int)?.let {
+                host.setPadding(host.paddingLeft, host.paddingTop, host.paddingRight, it)
+            }
+            host.setTag(PADDING_TAG_KEY, null)
+            host.clipToPadding = true
+        } else {
+            holder.container.setTag(ICON_TAG_KEY, null)
+        }
+        host.setTag(OVERLAY_TAG_KEY, null)
+    }
+
+    /** 旧方式：直接塞进气泡本体末尾（显示在消息下方），仅在覆盖层不可用时兜底 */
+    private fun insertIntoBubble(bubble: ViewGroup, icon: ImageView) {
+        if (icon.parent === bubble) return
+        (icon.parent as? ViewGroup)?.removeView(icon)
+        val size = (25 * bubble.resources.displayMetrics.density).toInt()
+        bubble.addView(icon, ViewGroup.LayoutParams(size, size))
+    }
+
+    /**
+     * 把按钮放到气泡右下方。优先挂在气泡容器（QQ 的 BubbleLayoutCompatPress，竖向 LinearLayout）末尾
+     * 作为靠右的一行：气泡宽度就是容器宽度，按钮自然落在气泡右下方，又不碰气泡内部的测量；
+     * 气泡容器不是竖向 LinearLayout 时再试条目根布局，都不支持才退回塞进气泡。
+     */
+    private fun relocateToOverlay(itemRoot: ViewGroup, bubble: ViewGroup, icon: ImageView, msgRecord: MsgRecord) {
+        val parent = bubble.parent as? ViewGroup
+        val host = when {
+            bubble is LinearLayout && bubble.orientation == LinearLayout.VERTICAL -> bubble
+            parent is LinearLayout && parent.orientation == LinearLayout.VERTICAL && parent !== itemRoot -> parent
+            else -> itemRoot
+        }
+        val holder = attachOverlay(host, bubble, icon)
+        if (holder == null) insertIntoBubble(bubble, icon)
+        applyRepeatButton(icon, msgRecord)
     }
 
     /** 设置图标可见性、图标资源与点击/长按监听（同一条消息且图标未变时跳过） */
@@ -482,8 +820,12 @@ class RepeatMsg : BaseSwitchHookItem() {
             }
         }
         repeatView.setOnClickListener {
-            if (isDoubleClick()) return@setOnClickListener
-            performRepeat(msgRecord)
+            if (doubleTapEnabled()) {
+                if (isDoubleTap(repeatView)) performRepeat(msgRecord)
+            } else {
+                if (isDoubleClick()) return@setOnClickListener
+                performRepeat(msgRecord)
+            }
         }
         repeatView.setOnLongClickListener {
             showActionDialog(msgRecord, viewContext)
@@ -982,5 +1324,16 @@ class RepeatMsg : BaseSwitchHookItem() {
         val time = now - lastClickTime
         lastClickTime = now
         return time < 500
+    }
+
+    /** 双击模式：同一个按钮 500ms 内第二次点击才触发，触发后清空重新计时 */
+    private fun isDoubleTap(view: View): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val last = doubleTapTimes.remove(view)
+        if (last != null && now - last in 0..500) {
+            return true
+        }
+        doubleTapTimes[view] = now
+        return false
     }
 }

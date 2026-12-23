@@ -100,6 +100,7 @@ import me.lengyu.qedge.utils.dexkit.DexKitFinder
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
 import me.lengyu.qedge.plugin.view.ChatSettingLoader
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
+import me.lengyu.qedge.hook.item.AutoAgreeFriend
 import me.lengyu.qedge.hook.item.LevelBoost
 import me.lengyu.qedge.hook.item.KeepAliveHook
 import me.lengyu.qedge.coldrain.ai.McpServer
@@ -134,7 +135,8 @@ import me.lengyu.qedge.utils.ZipUtil
 @Composable
 internal fun HomePage(
     state: HomePageState,
-    callbacks: HomePageCallbacks
+    callbacks: HomePageCallbacks,
+    initialShowDeletedFriendsDialog: Boolean = false
 ) {
     val colors = QEdgeTheme.colors
     // 搜索态：非空即按关键词过滤卡片与功能行，卡片强制展开
@@ -142,6 +144,7 @@ internal fun HomePage(
     val searching = searchQuery.isNotBlank()
     // 手风琴：当前展开的卡片 key，null 表示全部收起
     var expandedCard by remember { mutableStateOf<String?>(null) }
+    var showDeletedFriendDialog by remember { mutableStateOf(initialShowDeletedFriendsDialog) }
     val toggleCard: (String) -> Unit = { key ->
         expandedCard = if (expandedCard == key) null else key
     }
@@ -167,6 +170,7 @@ internal fun HomePage(
 
     // 用 LazyColumn 替代 Column(verticalScroll)：首帧只组合可见的卡片，
     // 屏幕外的卡片滚动到才构建，避免首次进入时一次性布局全部卡片导致的卡顿。
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -267,39 +271,6 @@ internal fun HomePage(
                         onCheckedChange = callbacks.onFlashPicToggle
                     )
 
-                SettingGap(12)
-
-                // 与 DownloadEmotion / 媒体面板保持同源，避免硬编码路径漂移
-                val emotionSavePath = remember { QQCurrentEnv.getMediaPath() + "QEdge/" }
-                val copyCtx = androidx.compose.ui.platform.LocalContext.current
-
-                SettingSwitchItem(
-                    title = HomeRowText.EMOTION_DOWNLOAD,
-                    subtitle = "保存至 " + emotionSavePath + "，点击复制",
-                    checked = state.downloadEmotion,
-                    onCheckedChange = callbacks.onDownloadEmotionToggle,
-                    onClick = {
-                        try {
-                            val cm =
-                                copyCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("path", emotionSavePath))
-                            Toasts.toast("已复制保存路径")
-                        } catch (e: Exception) {
-                            LogUtils.e("HomeScreen", "copy save path error: ${e.message}")
-                        }
-                    }
-                )
-
-                if (HostInfo.isQQ) {
-                    SettingGap(12)
-
-                    SettingSwitchItem(
-                        title = HomeRowText.NATIVE_EMOTION_DOWNLOAD,
-                        checked = state.nativeEmotionDownload,
-                        onCheckedChange = callbacks.onNativeEmotionDownloadToggle
-                    )
-                }
-
                 if (HostInfo.isQQ) {
                     SettingGap(12)
 
@@ -385,29 +356,12 @@ internal fun HomePage(
 
                 SettingClickItem(
                     title = HomeRowText.REPEAT_MODE,
-                    subtitle = if (state.repeatKeepEffect) {
-                        "当前：带气泡、字体等特效复读，点击切换"
-                    } else {
-                        "当前：直接复读（不带原消息气泡/字体特效），点击切换"
-                    },
+                    subtitle = "当前：" +
+                        (if (state.repeatKeepEffect) "带特效复读" else "直接复读") +
+                        " · " +
+                        (if (state.repeatDoubleTap) "双击复读" else "单击复读") +
+                        "，点击切换",
                     onClick = callbacks.onRepeatModeClick
-                )
-
-                SettingGap(12)
-
-                SettingSwitchItem(
-                    title = HomeRowText.GRAY_TIP_DELETE,
-                    checked = state.grayTipDelete,
-                    onCheckedChange = callbacks.onGrayTipDeleteToggle
-                )
-
-                SettingGap(12)
-
-                SettingSwitchItem(
-                    title = HomeRowText.FRIEND_MANAGE,
-                    checked = state.friendManage,
-                    onCheckedChange = callbacks.onFriendManageToggle,
-                    onClick = callbacks.onFriendManageClick
                 )
 
                 SettingGap(12)
@@ -418,7 +372,7 @@ internal fun HomePage(
                     onCheckedChange = callbacks.onEmotionAiTagToggle
                 )
 
-                SettingGap(12)
+
 
                 SettingSwitchItem(
                     title = HomeRowText.IMAGE_RATIO,
@@ -489,14 +443,65 @@ internal fun HomePage(
                     checked = state.forceInputNoLimit,
                     onCheckedChange = callbacks.onForceInputNoLimitToggle
                 )
+                }
+            }
+        }
+        }
+        }
 
-                SettingGap(4)
-
-                SettingSwitchItem(
-                    title = HomeRowText.FORCE_FULLSCREEN_BTN,
-                    checked = state.forceFullScreenBtnShow,
-                    onCheckedChange = callbacks.onForceFullScreenBtnShowToggle
+        item(key = "card_friend") {
+        if (!isCardVisibleForSearch(searchQuery, "card_friend")) return@item
+        val expanded = searching || expandedCard == "card_friend"
+        CompositionLocalProvider(LocalHomeCardSearchText provides homeCardSearchText("card_friend")) {
+        HomeAccordionCard(expanded = expanded, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                CardHeader(
+                    title = HomeRowText.CARD_FRIEND,
+                    expanded = expanded,
+                    onClick = { toggleCard("card_friend") }
                 )
+
+                CollapsibleContent(expanded) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    HorizontalDivider(color = colors.textSecondary.copy(0.08f))
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    SettingSwitchItem(
+                        title = HomeRowText.FRIEND_MANAGE,
+                        checked = state.friendManage,
+                        onCheckedChange = callbacks.onFriendManageToggle,
+                        onClick = callbacks.onFriendManageClick
+                    )
+
+                    SettingGap(12)
+
+                    if (HostInfo.isQQ) {
+                        SettingSwitchItem(
+                            title = HomeRowText.DELETE_FRIEND_NOTIFY,
+                            subtitle = "收到删除好友回调时弹出QQ通知，点击查看所有删除好友列表",
+                            checked = state.deleteFriendNotify,
+                            onCheckedChange = callbacks.onDeleteFriendNotifyToggle,
+                            onClick = { showDeletedFriendDialog = true }
+                        )
+
+                        SettingGap(12)
+                    }
+
+                    var showFriendAutoAgreeDialog by remember { mutableStateOf(false) }
+                    SettingSwitchItem(
+                        title = HomeRowText.FRIEND_AUTO_AGREE,
+                        subtitle = friendAutoAgreeSummary(),
+                        checked = state.friendAutoAgree,
+                        onCheckedChange = callbacks.onFriendAutoAgreeToggle,
+                        onClick = { showFriendAutoAgreeDialog = true }
+                    )
+                    HomeFriendAutoAgreeDialog(
+                        show = showFriendAutoAgreeDialog,
+                        onDismiss = { showFriendAutoAgreeDialog = false },
+                        onSaved = { showFriendAutoAgreeDialog = false }
+                    )
+
+                    SettingGap(4)
                 }
             }
         }
@@ -959,7 +964,7 @@ internal fun HomePage(
                             checked = state.simplifyDrawer,
                             onCheckedChange = {
                                 callbacks.onSimplifyDrawerToggle(it)
-                                Toasts.toast("已保存，重启QQ后生效")
+                                Toasts.toast("已保存，重新进入「我的」页生效")
                             },
                             onClick = { showSimplifyDrawerDialog = true }
                         )
@@ -1153,14 +1158,6 @@ internal fun HomePage(
                         SettingGap(4)
 
                         SettingSwitchItem(
-                            title = HomeRowText.FAV_AUDIO_EXPORT,
-                            checked = state.favAudioExport,
-                            onCheckedChange = callbacks.onFavAudioExportToggle
-                        )
-
-                        SettingGap(4)
-
-                        SettingSwitchItem(
                             title = HomeRowText.FAV_AUDIO_SEND,
                             checked = state.favAudioSend,
                             onCheckedChange = callbacks.onFavAudioSendToggle
@@ -1242,15 +1239,9 @@ internal fun HomePage(
                     SettingGap(4)
 
                     SettingSwitchItem(
-                        title = HomeRowText.QLOG_REDIRECT,
-                        subtitle = when (state.qlogRedirectMode) {
-                            QLogRedirect.MODE_MUTE -> "纯拦截模式：QQ日志被直接丢弃，不写入本地文件，点击选择模式"
-                            QLogRedirect.MODE_REDIRECT -> "重定向模式：QQ日志写入 QEdge/log/QLog/，点击选择模式"
-                            else -> "未开启拦截，QQ日志正常输出，点击选择模式"
-                        },
-                        checked = state.qlogRedirectMode != QLogRedirect.MODE_OFF,
-                        onCheckedChange = callbacks.onQLogRedirectToggle,
-                        onClick = callbacks.onQLogRedirectModeClick
+                        title = HomeRowText.ALLOW_VIEW_BLOCKED_TROOP,
+                        checked = state.allowViewBlockedTroop,
+                        onCheckedChange = callbacks.onAllowViewBlockedTroopToggle
                     )
 
                     SettingGap(4)
@@ -1287,10 +1278,17 @@ internal fun HomePage(
             CompositionLocalProvider(LocalHomeCardSearchText provides homeCardSearchText("card_quick_actions")) {
                 QuickActionsCard(
                     expanded = expanded,
-                    onToggle = { toggleCard("card_quick_actions") }
+                    onToggle = { toggleCard("card_quick_actions") },
+                    state = state,
+                    callbacks = callbacks
                 )
             }
         }
+    }
+    HomeDeletedFriendDialog(
+        show = showDeletedFriendDialog,
+        onDismiss = { showDeletedFriendDialog = false }
+    )
     }
 }
 
@@ -1321,7 +1319,12 @@ private fun jumpQQUrl(url: String) {
  * 快捷功能卡片：常用操作的入口集合（打开群主页、打开用户主页）。
  */
 @Composable
-private fun QuickActionsCard(expanded: Boolean, onToggle: () -> Unit) {
+private fun QuickActionsCard(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    state: HomePageState,
+    callbacks: HomePageCallbacks
+) {
     val colors = QEdgeTheme.colors
     var showJoinGroup by remember { mutableStateOf(false) }
     var showUserProfile by remember { mutableStateOf(false) }
@@ -1389,6 +1392,70 @@ private fun QuickActionsCard(expanded: Boolean, onToggle: () -> Unit) {
                     title = HomeRowText.PROTO_BUFFER_FILTER,
                     subtitle = "当前 $protoFilterCount 条，点击编辑不解析的噪音 serviceCmd",
                     onClick = { showProtoFilter = true }
+                )
+
+                SettingGap(12)
+                // 与 DownloadEmotion / 媒体面板保持同源，避免硬编码路径漂移
+                val emotionSavePath = remember { QQCurrentEnv.getMediaPath() + "QEdge/" }
+                val copyCtx = androidx.compose.ui.platform.LocalContext.current
+                SettingSwitchItem(
+                    title = HomeRowText.EMOTION_DOWNLOAD,
+                    subtitle = "保存至 " + emotionSavePath + "，点击复制",
+                    checked = state.downloadEmotion,
+                    onCheckedChange = callbacks.onDownloadEmotionToggle,
+                    onClick = {
+                        try {
+                            val cm =
+                                copyCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("path", emotionSavePath))
+                            Toasts.toast("已复制保存路径")
+                        } catch (e: Exception) {
+                            LogUtils.e("HomeScreen", "copy save path error: ${e.message}")
+                        }
+                    }
+                )
+
+                if (HostInfo.isQQ) {
+                    SettingGap(12)
+                    SettingSwitchItem(
+                        title = HomeRowText.NATIVE_EMOTION_DOWNLOAD,
+                        checked = state.nativeEmotionDownload,
+                        onCheckedChange = callbacks.onNativeEmotionDownloadToggle
+                    )
+                }
+
+                SettingGap(12)
+                SettingSwitchItem(
+                    title = HomeRowText.GRAY_TIP_DELETE,
+                    checked = state.grayTipDelete,
+                    onCheckedChange = callbacks.onGrayTipDeleteToggle
+                )
+
+                SettingGap(12)
+                SettingSwitchItem(
+                    title = HomeRowText.FORCE_FULLSCREEN_BTN,
+                    checked = state.forceFullScreenBtnShow,
+                    onCheckedChange = callbacks.onForceFullScreenBtnShowToggle
+                )
+
+                SettingGap(12)
+                SettingSwitchItem(
+                    title = HomeRowText.QLOG_REDIRECT,
+                    subtitle = when (state.qlogRedirectMode) {
+                        QLogRedirect.MODE_MUTE -> "纯拦截模式：QQ日志被直接丢弃，不写入本地文件，点击选择模式"
+                        QLogRedirect.MODE_REDIRECT -> "重定向模式：QQ日志写入 QEdge/log/QLog/，点击选择模式"
+                        else -> "未开启拦截，QQ日志正常输出，点击选择模式"
+                    },
+                    checked = state.qlogRedirectMode != QLogRedirect.MODE_OFF,
+                    onCheckedChange = callbacks.onQLogRedirectToggle,
+                    onClick = callbacks.onQLogRedirectModeClick
+                )
+
+                SettingGap(12)
+                SettingSwitchItem(
+                    title = HomeRowText.FAV_AUDIO_EXPORT,
+                    checked = state.favAudioExport,
+                    onCheckedChange = callbacks.onFavAudioExportToggle
                 )
             }
         }
@@ -1630,7 +1697,7 @@ private fun ModuleConfigCard(
                 val scriptEntryLabel = ChatSettingLoader.ENTRY_OPTIONS[state.chatSettingEntry] ?: state.chatSettingEntry
                 SettingClickItem(
                     title = HomeRowText.CHAT_SCRIPT_ENTRY,
-                    subtitle = "当前「$scriptEntryLabel」· 长按聊天页对应按钮打开脚本菜单（重启QQ生效），点击更改",
+                    subtitle = "当前「$scriptEntryLabel」· 长按聊天页对应按钮打开脚本菜单（重新进入聊天页生效），点击更改",
                     onClick = callbacks.onChatSettingEntryClick
                 )
 
@@ -1691,3 +1758,30 @@ private fun simplifySummary(
     if (names.isEmpty()) return "点击选择要移除的入口"
     return "将移除：" + names.joinToString("、")
 }
+
+/** 好友自动同意条件的配置摘要（与勾选的多个条件须同时满足） */
+internal fun friendAutoAgreeSummary(): String {
+    val parts = ArrayList<String>(4)
+    if (ModuleConfig.getBoolean(AutoAgreeFriend.KEY_KEYWORD_ENABLE, false)) {
+        val kws = splitConfigList(ModuleConfig.getString(AutoAgreeFriend.KEY_KEYWORDS, ""))
+        if (kws.isNotEmpty()) parts.add("关键词(${kws.size})")
+    }
+    if (ModuleConfig.getBoolean(AutoAgreeFriend.KEY_LEVEL_ENABLE, false)) {
+        parts.add("等级≥${ModuleConfig.getInt(AutoAgreeFriend.KEY_MIN_LEVEL, 0)}")
+    }
+    if (ModuleConfig.getBoolean(AutoAgreeFriend.KEY_SUSPICIOUS_ENABLE, false)) {
+        parts.add(
+            if (ModuleConfig.getBoolean(AutoAgreeFriend.KEY_SUSPICIOUS_NORMAL, true)) "仅正常账号" else "仅异常账号"
+        )
+    }
+    if (ModuleConfig.getBoolean(AutoAgreeFriend.KEY_SOURCE_ENABLE, false)) {
+        val sources = splitConfigList(ModuleConfig.getString(AutoAgreeFriend.KEY_SOURCES, ""))
+        if (sources.isNotEmpty()) parts.add("来源(${sources.size})")
+    }
+    if (parts.isEmpty()) return "未配置条件时收到申请即同意，点击配置"
+    return "须同时满足：" + parts.joinToString(" + ")
+}
+
+/** 逗号（中英文均可）分隔的配置项解析 */
+internal fun splitConfigList(raw: String): List<String> =
+    raw.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }

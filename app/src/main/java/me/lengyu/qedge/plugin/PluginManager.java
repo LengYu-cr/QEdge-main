@@ -2,8 +2,10 @@ package me.lengyu.qedge.plugin;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -159,8 +161,12 @@ public class PluginManager {
         ObjectStore.saveList("data", "AutoLoadList.dat", autoLoadList);
     }
 
-    public static boolean startPlugin(PluginInfo plugin) {
+    public static synchronized boolean startPlugin(PluginInfo plugin) {
         try {
+            // 已在运行则直接返回，避免重复触发时 PluginCompiler.start 先 stop 再重跑整个脚本
+            if (plugin.isRunning()) {
+                return true;
+            }
             plugin.getCompiler().start();
             // 保存运行中的Compiler
             runningCompilers.put(plugin.getId(), plugin.getCompiler());
@@ -177,7 +183,7 @@ public class PluginManager {
         }
     }
 
-    public static void stopPlugin(PluginInfo plugin) {
+    public static synchronized void stopPlugin(PluginInfo plugin) {
         try {
             plugin.getCompiler().stop(true);
             // 移除运行状态
@@ -187,7 +193,7 @@ public class PluginManager {
         }
     }
 
-    public static boolean reloadPlugin(PluginInfo plugin) {
+    public static synchronized boolean reloadPlugin(PluginInfo plugin) {
         stopPlugin(plugin);
         return startPlugin(plugin);
     }
@@ -227,12 +233,16 @@ public class PluginManager {
 
     public static void startAutoLoadPlugins() {
         new Thread(() -> {
+            Set<String> startedIds = new HashSet<>();
             for (PluginInfo plugin : plugins) {
+                // 重复插件目录声明同一个 id 时只自动加载第一份，避免同一脚本被执行两遍
+                if (!startedIds.add(plugin.getId())) continue;
                 if (autoLoadList.contains(plugin.getId()) && !plugin.isRunning()) {
-                    startPlugin(plugin);
-                    try {
-                        Thread.sleep(100);
-                    } catch (InterruptedException ignored) {}
+                    if (startPlugin(plugin)) {
+                        try {
+                            Thread.sleep(100);
+                        } catch (InterruptedException ignored) {}
+                    }
                 }
             }
         }, "Plugin-AutoLoad").start();
@@ -246,7 +256,7 @@ public class PluginManager {
         }
     }
 
-    public static void initAllPluginForCurrent() {
+    public static synchronized void initAllPluginForCurrent() {
         stopAllPlugins();
         plugins.clear();
         loadAll();

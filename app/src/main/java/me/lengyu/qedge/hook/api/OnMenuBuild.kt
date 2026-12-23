@@ -1,5 +1,7 @@
 package me.lengyu.qedge.hook.api
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import android.view.View
 import com.tencent.mobileqq.aio.msg.AIOMsgItem
@@ -37,6 +39,16 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
     private const val PREFIX = "[QEdge]"
     private const val MENU_TYPE = "CopyMenuItem"
     private const val FALLBACK_LABEL = "功能"
+
+    /** 自定义菜单图标限制：本地绝对路径、图片格式合法、尺寸/比例适合小图标 */
+    private const val MAX_ICON_FILE_BYTES = 10L * 1024 * 1024
+    private const val MIN_ICON_PX = 48
+    private const val MAX_ICON_PX = 8192
+    private const val MAX_ICON_ASPECT_RATIO = 2.0f
+
+    private data class IconCacheEntry(val stamp: Long, val bitmap: Bitmap?)
+
+    private val iconCache = object : android.util.LruCache<String, IconCacheEntry>(16) {}
 
     override fun loadHook() {
         val itemClass = requireClass(MENU_TYPE)
@@ -172,7 +184,7 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
                     val (itemSize, iconSize, padding, textMarginTop) = calcViewSizes(context)
 
                     val layout = buildMenuLayout(context, itemSize, padding)
-                    val icon = buildMenuIcon(context, iconSize)
+                    val icon = buildMenuIcon(context, iconSize, label)
                     val text = buildMenuText(context, labelText, textMarginTop)
 
                     layout.addView(icon)
@@ -236,7 +248,7 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
                     val (itemSize, iconSize, padding, textMarginTop) = calcViewSizes(context)
 
                     val layout = buildMenuLayout(context, itemSize, padding)
-                    val icon = buildMenuIcon(context, iconSize)
+                    val icon = buildMenuIcon(context, iconSize, label)
                     val text = buildMenuText(context, labelText, textMarginTop)
 
                     layout.addView(icon)
@@ -287,13 +299,109 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
 
     private fun buildMenuIcon(
         context: android.content.Context,
-        iconSize: Int
+        iconSize: Int,
+        menuKey: String
     ): android.widget.ImageView {
         return android.widget.ImageView(context).apply {
-            setImageResource(R.mipmap.ic_launcher)
+            val custom = loadCustomMenuIcon(resolveMenuIconPath(menuKey), iconSize)
+            if (custom != null) {
+                setImageBitmap(custom)
+            } else {
+                setImageResource(R.mipmap.ic_launcher)
+            }
             scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
             layoutParams = android.widget.LinearLayout.LayoutParams(iconSize, iconSize)
         }
+    }
+
+    private fun resolveMenuIconPath(menuKey: String): String? =
+        getListenerSet().filterIsInstance<MenuClickListener>()
+            .firstOrNull { it.menuKey == menuKey }?.iconPath
+
+    /**
+     * 校验并加载自定义菜单图标。
+     * 不符合条件时返回 null（调用方回退默认图标），并记录拒绝原因。
+     */
+    private fun loadCustomMenuIcon(path: String?, iconSize: Int): Bitmap? {
+        if (path.isNullOrBlank()) return null
+        val file = java.io.File(path)
+        if (!file.isAbsolute) {
+            LogUtils.e("OnMenuBuild", "menu icon rejected: $path -> 不是绝对路径")
+            return null
+        }
+        if (!file.isFile || !file.canRead()) {
+            LogUtils.e("OnMenuBuild", "menu icon rejected: $path -> 文件不存在或不可读")
+            return null
+        }
+        val stamp = file.lastModified()
+        iconCache.get(path)?.let { cached ->
+            if (cached.stamp == stamp) return cached.bitmap
+        }
+        val rejectReason = validateMenuIcon(file)
+        if (rejectReason != null) {
+            LogUtils.e("OnMenuBuild", "menu icon rejected: $path -> $rejectReason")
+            return null
+        }
+        val bitmap = try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            val targetPx = maxOf(iconSize * 2, 96)
+            while (bounds.outWidth / sample > targetPx || bounds.outHeight / sample > targetPx) {
+                sample *= 2
+            }
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (t: Throwable) {
+            LogUtils.e("OnMenuBuild", "menu icon decode failed: $path -> ${t.message}")
+            null
+        }
+        iconCache.put(path, IconCacheEntry(stamp, bitmap))
+        return bitmap
+    }
+
+    /**
+     * 校验菜单图标路径与图片是否符合条件。
+     * 不合法时直接抛出 IllegalArgumentException，不再静默回退默认图标。
+     */
+    @JvmStatic
+    fun validateMenuIconPath(path: String?) {
+        val normalized = path?.trim().orEmpty()
+        if (normalized.isEmpty()) {
+            throw IllegalArgumentException("菜单图标路径不能为空")
+        }
+        val file = java.io.File(normalized)
+        if (!file.isAbsolute) {
+            throw IllegalArgumentException("菜单图标必须是本地绝对路径: $normalized")
+        }
+        if (!file.isFile || !file.canRead()) {
+            throw IllegalArgumentException("菜单图标路径不存在或不可读: $normalized")
+        }
+        val reason = validateMenuIcon(file)
+        if (reason != null) {
+            throw IllegalArgumentException("菜单图标不符合要求（$reason）: $normalized")
+        }
+    }
+
+    /** 返回 null 表示符合条件，否则返回不符合的原因 */
+    private fun validateMenuIcon(file: java.io.File): String? {
+        val length = file.length()
+        if (length <= 0L) return "文件为空"
+        if (length > MAX_ICON_FILE_BYTES) return "文件过大（超过10MB）"
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        try {
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+        } catch (_: Throwable) {
+            return "图片解码失败"
+        }
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width <= 0 || height <= 0) return "不是有效图片"
+        val minSide = minOf(width, height)
+        val maxSide = maxOf(width, height)
+        if (minSide < MIN_ICON_PX) return "尺寸过小（短边小于 ${MIN_ICON_PX}px）"
+        if (maxSide > MAX_ICON_PX) return "尺寸过大（超过 ${MAX_ICON_PX}px）"
+        if (maxSide.toFloat() / minSide > MAX_ICON_ASPECT_RATIO) return "宽高比过于狭长"
+        return null
     }
 
     private fun buildMenuText(
@@ -380,24 +488,39 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
     fun addMenuListener(
         menuKey: String,
         callback: (MsgData, String) -> Unit
-    ) = addMenuListenerInternal(menuKey, { true }, callback)
+    ) = addMenuListenerInternal(menuKey, null, { true }, callback)
 
     @JvmStatic
     fun addMenuListener(
         menuKey: String,
         enabled: () -> Boolean,
         callback: (MsgData, String) -> Unit
-    ) = addMenuListenerInternal(menuKey, enabled, callback)
+    ) = addMenuListenerInternal(menuKey, null, enabled, callback)
+
+    /** 带自定义图标的菜单项：iconPath 为本地图片绝对路径，不合法时自动回退默认图标 */
+    @JvmStatic
+    fun addMenuListener(
+        menuKey: String,
+        iconPath: String?,
+        enabled: () -> Boolean,
+        callback: (MsgData, String) -> Unit
+    ) = addMenuListenerInternal(menuKey, iconPath, enabled, callback)
 
     private fun addMenuListenerInternal(
         menuKey: String,
+        iconPath: String?,
         enabled: () -> Boolean,
         callback: (MsgData, String) -> Unit
     ) {
         // 先移除同 menuKey 的老 listener，保证幂等
         getListenerSet().removeIf { l -> l.menuKey == menuKey }
+        val normalizedIconPath = iconPath?.trim()
+        if (!normalizedIconPath.isNullOrEmpty()) {
+            validateMenuIconPath(normalizedIconPath)
+        }
         addListener(object : MenuClickListener {
             override val menuKey = menuKey
+            override val iconPath: String? = normalizedIconPath?.takeIf { it.isNotEmpty() }
             // 注册时解析一次，长按菜单时直接复用
             override val targetTypes: Set<String>? = parseMenuTargetTypes(this.menuKey)
             override fun isEnabled(): Boolean = runCatching { enabled() }.getOrDefault(false)
@@ -423,6 +546,8 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
 
     interface MenuClickListener : Listener {
         val menuKey: String
+        /** 自定义图标本地绝对路径；null 使用默认图标 */
+        val iconPath: String? get() = null
         /** menuKey 解析出的目标消息类型集合：null 表示段数不足（无效 key），空集合表示不限类型 */
         val targetTypes: Set<String>? get() = parseMenuTargetTypes(menuKey)
         fun isEnabled(): Boolean = true

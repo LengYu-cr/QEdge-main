@@ -222,11 +222,6 @@ public class FromServiceMsgDispatcher {
                                 JSONObject msgType = top1.optJSONObject("2");
                                 int ontype = msgType != null ? optInt(msgType, "1") : 0;
                                 if (ontype == 33) {
-                                    // TODO debug: 输出进群推送原始 proto(JSON)，分块避免 logcat 截断
-                                    String raw = json.toString();
-                                    for (int p = 0; p < raw.length(); p += 3000) {
-                                        LogUtils.i("OnTroopJoin", "join raw[" + (p / 3000) + "]: " + raw.substring(p, Math.min(p + 3000, raw.length())));
-                                    }
                                     JSONObject json3 = top1.optJSONObject("3");
                                     if (json3 != null) {
                                         // 主格式是 3.2；部分版本入群信息直接挂在 3 上

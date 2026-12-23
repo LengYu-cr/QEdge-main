@@ -116,6 +116,7 @@ import me.lengyu.qedge.hook.item.HideQmateTitleIcon
 import me.lengyu.qedge.hook.item.HideAioPet
 import me.lengyu.qedge.hook.item.GlassBottomTabBar
 import me.lengyu.qedge.hook.item.KeepAliveHook
+import me.lengyu.qedge.hook.item.DeleteFriendNotify
 import me.lengyu.qedge.hook.item.QLogRedirect
 import me.lengyu.qedge.hook.UserData
 import androidx.compose.foundation.text.BasicTextField
@@ -222,7 +223,8 @@ fun HomeScreen(
     onColdRainClick: () -> Unit,
     onFriendManagerClick: () -> Unit = {},
     initialTab: Int = 0,
-    onTabChange: (Int) -> Unit = {}
+    onTabChange: (Int) -> Unit = {},
+    showDeletedFriendsOnLaunch: Boolean = false
 ) {
     val colors = QEdgeTheme.colors
     var selectedTab by remember { mutableIntStateOf(initialTab) }
@@ -262,12 +264,18 @@ fun HomeScreen(
     var repeatKeepEffect by remember {
         mutableStateOf(ModuleConfig.getBoolean("repeat_msg_keep_effect", true))
     }
+    var repeatDoubleTap by remember {
+        mutableStateOf(ModuleConfig.getBoolean("repeat_double_tap", false))
+    }
     // 1 = QQ 原生（仅走 P1，默认）；2 = 增强（P1 + 兜底，特殊消息也显示）
     var repeatMsgMode by remember { mutableStateOf(ModuleConfig.getInt("repeat_msg_mode", 1)) }
     var showRepeatModeDialog by remember { mutableStateOf(false) }
     var reverseRepeat by remember { mutableStateOf(ModuleConfig.getBoolean("repeat_reverse_at", false)) }
     var grayTipDelete by remember { mutableStateOf(ModuleConfig.getBoolean("gray_tip_delete", false)) }
     var friendManage by remember { mutableStateOf(ModuleConfig.getBoolean("contacts_friend_manage", false)) }
+    var friendAutoAgree by remember { mutableStateOf(ModuleConfig.getBoolean("friend_auto_agree", false)) }
+    var showFriendAutoAgreeDialog by remember { mutableStateOf(false) }
+    var deleteFriendNotify by remember { mutableStateOf(ModuleConfig.getBoolean(DeleteFriendNotify.KEY_ENABLE, false)) }
     var imageSummaryEnabled by remember { mutableStateOf(ModuleConfig.getBoolean("image_summary", false)) }
     var imageSummaryMode by remember { mutableStateOf(ModuleConfig.getString("image_summary_mode", "text")) }
     var imageSummaryTips by remember { mutableStateOf(ModuleConfig.getString("image_summary_tips", "")) }
@@ -331,6 +339,7 @@ fun HomeScreen(
     var skipScanWaitTime by remember { mutableStateOf(ModuleConfig.getBoolean("skip_scan_wait_time", false)) }
     var splitScreenScan by remember { mutableStateOf(ModuleConfig.getBoolean("split_screen_scan", false)) }
     var bypassProfileBan by remember { mutableStateOf(ModuleConfig.getBoolean("bypass_profile_ban", false)) }
+    var allowViewBlockedTroop by remember { mutableStateOf(ModuleConfig.getBoolean("allow_view_blocked_troop", false)) }
     var removeAds by remember { mutableStateOf(ModuleConfig.getBoolean("remove_ads", false)) }
     var simplifyDrawer by remember { mutableStateOf(ModuleConfig.getBoolean("simplify_drawer", false)) }
     var qzoneFeedAdBlock by remember { mutableStateOf(ModuleConfig.getBoolean("qzone_feed_ad_block", false)) }
@@ -747,6 +756,7 @@ fun HomeScreen(
                 when (tab) {
                     0 -> CompositionLocalProvider(LocalHomeSearchQuery provides homeSearchQuery) {
                     HomePage(
+                        initialShowDeletedFriendsDialog = showDeletedFriendsOnLaunch,
                         state = HomePageState(
                             qzoneAutoLike = qzoneAutoLike,
                             qzoneAutoComment = qzoneAutoComment,
@@ -771,8 +781,11 @@ fun HomeScreen(
                             repeatMsg = repeatMsg,
                             repeatMsgIcon = repeatMsgIcon,
                             repeatKeepEffect = repeatKeepEffect,
+                            repeatDoubleTap = repeatDoubleTap,
                             grayTipDelete = grayTipDelete,
                             friendManage = friendManage,
+                            friendAutoAgree = friendAutoAgree,
+                            deleteFriendNotify = deleteFriendNotify,
                             emotionAiTag = emotionAiTag,
                             imageRatioEnabled = imageRatioEnabled,
                             imageRatioWidth = imageRatioWidth,
@@ -817,6 +830,7 @@ fun HomeScreen(
                             skipScanWaitTime = skipScanWaitTime,
                             splitScreenScan = splitScreenScan,
                             bypassProfileBan = bypassProfileBan,
+                            allowViewBlockedTroop = allowViewBlockedTroop,
                             removeAds = removeAds,
                             simplifyDrawer = simplifyDrawer,
                             qzoneFeedAdBlock = qzoneFeedAdBlock,
@@ -934,6 +948,15 @@ fun HomeScreen(
                                 Thread { ModuleConfig.putBoolean("contacts_friend_manage", it) }.start()
                             },
                             onFriendManageClick = onFriendManagerClick,
+                            onFriendAutoAgreeToggle = {
+                                friendAutoAgree = it
+                                Thread { ModuleConfig.putBoolean("friend_auto_agree", it) }.start()
+                            },
+                            onFriendAutoAgreeConfigClick = { showFriendAutoAgreeDialog = true },
+                            onDeleteFriendNotifyToggle = {
+                                deleteFriendNotify = it
+                                Thread { ModuleConfig.putBoolean(DeleteFriendNotify.KEY_ENABLE, it) }.start()
+                            },
                             onEmotionAiTagToggle = {
                                 emotionAiTag = it
                                 Thread { ModuleConfig.putBoolean("ai_emotion_tag", it) }.start()
@@ -991,13 +1014,13 @@ fun HomeScreen(
                             onDisableQmateToggle = {
                                 disableQmate = it
                                 Thread { ModuleConfig.putBoolean("disable_qmate", it) }.start()
-                                // 入口状态由 QQ 启动时缓存，开关后重启生效
-                                if (it) Toasts.toast("已开启，重启QQ后生效")
+                                // 钩子常驻并按配置实时判断，重新进入相关页面后生效
+                                if (it) Toasts.toast("已开启，重新进入相关页面生效")
                             },
                             onDisableQbaoToggle = {
                                 disableQbao = it
                                 Thread { ModuleConfig.putBoolean("disable_qbao", it) }.start()
-                                if (it) Toasts.toast("已开启，重启QQ后生效")
+                                if (it) Toasts.toast("已开启，重新进入相关页面生效")
                             },
                             onHideVirtualAvatarToggle = {
                                 hideVirtualAvatar = it
@@ -1008,11 +1031,17 @@ fun HomeScreen(
                             onHideSuperEmotionToggle = {
                                 hideSuperEmotion = it
                                 Thread { ModuleConfig.putBoolean("hide_super_emotion", it) }.start()
-                                // 钩子只在启动时按配置安装
-                                if (it) Toasts.toast("已开启，重启QQ后生效")
+                                // 钩子常驻并按配置实时过滤，重新打开表情面板后生效
+                                if (it) Toasts.toast("已开启，重新打开表情面板生效")
                             },
                             onHideEmoticonTailToggle = {
                                 hideEmoticonTail = it
+                                // 与「原生表情包下载」互斥：同开时尾标区域会在绑定中反复改可见性，造成消息重叠/卡顿
+                                if (it && nativeEmotionDownload) {
+                                    nativeEmotionDownload = false
+                                    Thread { ModuleConfig.putBoolean("native_emotion_download", false) }.start()
+                                    Toasts.toast("与「原生表情包下载」互斥，已关闭「原生表情包下载」")
+                                }
                                 Thread { ModuleConfig.putBoolean("hide_emoticon_tail", it) }.start()
                             },
                             onHideQmateTitleIconToggle = {
@@ -1107,6 +1136,10 @@ fun HomeScreen(
                                 bypassProfileBan = it
                                 Thread { ModuleConfig.putBoolean("bypass_profile_ban", it) }.start()
                             },
+                            onAllowViewBlockedTroopToggle = {
+                                allowViewBlockedTroop = it
+                                Thread { ModuleConfig.putBoolean("allow_view_blocked_troop", it) }.start()
+                            },
                             onRemoveAdsToggle = {
                                 removeAds = it
                                 Thread { ModuleConfig.putBoolean("remove_ads", it) }.start()
@@ -1146,8 +1179,8 @@ fun HomeScreen(
                             onBlockIceBreakWelcomeToggle = {
                                 blockIceBreakWelcome = it
                                 Thread { ModuleConfig.putBoolean("block_icebreak_welcome", it) }.start()
-                                // 钩子只在 QQ 启动时按开关安装
-                                if (it) Toasts.toast("已开启，重启QQ后生效")
+                                // 钩子常驻并按配置实时判断，重新进入聊天页后生效
+                                if (it) Toasts.toast("已开启，重新进入聊天页生效")
                             },
                             onIceBreakConfigClick = { showIceBreakDialog = true },
                             onForceModuleToastToggle = {
@@ -1166,6 +1199,12 @@ fun HomeScreen(
                             },
                             onNativeEmotionDownloadToggle = {
                                 nativeEmotionDownload = it
+                                // 与「屏蔽AI/超级表情尾标」互斥：同开时尾标区域会在绑定中反复改可见性，造成消息重叠/卡顿
+                                if (it && hideEmoticonTail) {
+                                    hideEmoticonTail = false
+                                    Thread { ModuleConfig.putBoolean("hide_emoticon_tail", false) }.start()
+                                    Toasts.toast("与「屏蔽AI/超级表情尾标」互斥，已关闭「屏蔽AI/超级表情尾标」")
+                                }
                                 Thread { ModuleConfig.putBoolean("native_emotion_download", it) }.start()
                             },
                             onBgImageToggle = { enable ->
@@ -1439,18 +1478,21 @@ fun HomeScreen(
             keepEffect = repeatKeepEffect,
             mode = repeatMsgMode,
             reverseAt = reverseRepeat,
+            doubleTap = repeatDoubleTap,
             onDismiss = { showRepeatModeDialog = false },
-            onConfirm = { keep, mode, reverse ->
+            onConfirm = { keep, mode, reverse, doubleTap ->
                 repeatKeepEffect = keep
                 repeatMsgMode = mode
                 reverseRepeat = reverse
+                repeatDoubleTap = doubleTap
                 showRepeatModeDialog = false
                 Thread {
                     ModuleConfig.putBoolean("repeat_msg_keep_effect", keep)
                     ModuleConfig.putInt("repeat_msg_mode", mode)
                     ModuleConfig.putBoolean("repeat_reverse_at", reverse)
+                    ModuleConfig.putBoolean("repeat_double_tap", doubleTap)
                 }.start()
-                Toasts.toast("已保存，重启 QQ 后生效")
+                Toasts.toast("已保存并生效")
             }
         )
 
@@ -1498,7 +1540,7 @@ fun HomeScreen(
         HomeEntrySelectDialog(
             show = showChatEntryDialog,
             title = "聊天页脚本菜单入口",
-            subtitle = "选择长按聊天页哪个按钮打开脚本菜单，点击选项即时生效（重启QQ生效）",
+            subtitle = "选择长按聊天页哪个按钮打开脚本菜单，重新进入聊天页生效",
             options = ChatSettingLoader.ENTRY_OPTIONS,
             current = chatSettingEntry,
             onDismiss = { showChatEntryDialog = false },
@@ -1511,7 +1553,7 @@ fun HomeScreen(
         HomeEntrySelectDialog(
             show = showMediaEntryDialog,
             title = "综合面板入口",
-            subtitle = "选择长按聊天页哪个按钮打开综合面板，需与脚本菜单入口错开",
+            subtitle = "选择长按聊天页哪个按钮打开综合面板，需与脚本菜单入口错开，重新进入聊天页生效",
             options = MediaPanelLoader.ENTRY_OPTIONS,
             current = mediaPanelEntry,
             onDismiss = { showMediaEntryDialog = false },

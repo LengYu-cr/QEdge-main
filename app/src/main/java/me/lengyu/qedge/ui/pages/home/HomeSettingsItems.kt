@@ -141,6 +141,7 @@ private val hookItemClassNames: List<String> = listOf(
     "me.lengyu.qedge.hook.item.AutoLikeBack",
     "me.lengyu.qedge.hook.item.BypassProfileBan",
     "me.lengyu.qedge.hook.item.CopyArkMessage",
+    "me.lengyu.qedge.hook.item.DeleteFriendNotify",
     "me.lengyu.qedge.hook.item.DisableAIAvatar",
     "me.lengyu.qedge.hook.item.DisableQmate",
     "me.lengyu.qedge.hook.item.DisableQBao",

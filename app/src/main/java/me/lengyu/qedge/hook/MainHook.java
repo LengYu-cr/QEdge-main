@@ -25,6 +25,8 @@ import me.lengyu.qedge.hook.api.OnTroopJoin;
 import me.lengyu.qedge.hook.api.OnTroopJoinRequest;
 import me.lengyu.qedge.hook.api.OnTroopQuit;
 import me.lengyu.qedge.hook.api.OnTroopShutUp;
+import me.lengyu.qedge.hook.api.OnFriendRequest;
+import me.lengyu.qedge.hook.item.AutoAgreeFriend;
 import me.lengyu.qedge.hook.api.OnGetRKey;
 import me.lengyu.qedge.hook.entry.QQPlusInject;
 import me.lengyu.qedge.hook.base.BaseApiHookItem;
@@ -85,6 +87,7 @@ import me.lengyu.qedge.hook.item.QLogRedirect;
 import me.lengyu.qedge.hook.item.RemoveQrCodeCheck;
 import me.lengyu.qedge.hook.item.ForceSpeaker;
 import me.lengyu.qedge.hook.item.BypassProfileBan;
+import me.lengyu.qedge.hook.item.AllowViewBlockedTroop;
 import me.lengyu.qedge.hook.item.SkipScanWaitTime;
 import me.lengyu.qedge.hook.item.SplitScreenScan;
 import me.lengyu.qedge.hook.item.DisableWebSecurityCheck;
@@ -96,6 +99,8 @@ import me.lengyu.qedge.hook.item.WebJsBridgeAllowlist;
 import me.lengyu.qedge.hook.item.NativeEmotionDownload;
 import me.lengyu.qedge.hook.item.HideDressBeancurd;
 import me.lengyu.qedge.hook.item.HideAioPet;
+import me.lengyu.qedge.hook.item.DeleteFriendNotify;
+import me.lengyu.qedge.hook.item.EmoReplyCrashFix;
 import me.lengyu.qedge.hook.item.HideEmoticonTail;
 import me.lengyu.qedge.hook.item.HideGroupVipBadge;
 import me.lengyu.qedge.hook.item.Apk1AsApk;
@@ -125,6 +130,8 @@ public class MainHook {
         HookRegistry.register(OnSendMsg.INSTANCE);
         HookRegistry.register(OnTroopJoin.INSTANCE);
         HookRegistry.register(OnTroopJoinRequest.INSTANCE);
+        HookRegistry.register(OnFriendRequest.INSTANCE);
+        HookRegistry.register(AutoAgreeFriend.INSTANCE);
         HookRegistry.register(OnTroopQuit.INSTANCE);
         HookRegistry.register(OnTroopShutUp.INSTANCE);
         HookRegistry.register(OnPaiYiPai.INSTANCE);
@@ -188,6 +195,7 @@ public class MainHook {
         HookRegistry.register(DisableAioLeftSwipe.INSTANCE);
         HookRegistry.register(DisableHomePullDown.INSTANCE);
         HookRegistry.register(BypassProfileBan.INSTANCE);
+        HookRegistry.register(AllowViewBlockedTroop.INSTANCE);
         HookRegistry.register(ForceSpeaker.INSTANCE);
         HookRegistry.register(DisableWebSecurityCheck.INSTANCE);
         HookRegistry.register(DisableSecCheck.INSTANCE);
@@ -198,6 +206,8 @@ public class MainHook {
         HookRegistry.register(NativeEmotionDownload.INSTANCE);
         HookRegistry.register(HideDressBeancurd.INSTANCE);
         HookRegistry.register(HideAioPet.INSTANCE);
+        HookRegistry.register(DeleteFriendNotify.INSTANCE);
+        HookRegistry.register(EmoReplyCrashFix.INSTANCE);
         HookRegistry.register(Apk1AsApk.INSTANCE);
         HookRegistry.register(GlassBottomTabBar.INSTANCE);
         HookRegistry.register(MultiSelectRecall.INSTANCE);
@@ -207,8 +217,9 @@ public class MainHook {
         HookRegistry.register(ProtoBufferInterceptor.INSTANCE);
     }
 
-    private static long lastPluginLoadTime = 0;
-    private static final long PLUGIN_LOAD_INTERVAL = 10000;
+    private static final Object PLUGIN_LOAD_LOCK = new Object();
+    private static String lastPluginLoadUin = null;
+    private static boolean pluginsLoaded = false;
     // 错峰延迟：配合受限并发调度器（最多 2 并发）+ 配置内存缓存后，单个 init 已很轻，
     // 无需靠大延迟摊平，缩短到 20ms 只为避免瞬时全部提交。
     private static final long HOOK_STAGGER_DELAY_MS = 20;
@@ -316,12 +327,22 @@ public class MainHook {
     }
 
     private static void loadPluginsIfNeeded() {
-        long now = System.currentTimeMillis();
-        if (now - lastPluginLoadTime < PLUGIN_LOAD_INTERVAL) {
+        // 插件只在主进程加载：子进程（:MSF / :tool / :qzone 等）同样会走 BaseApplicationImpl.onCreate，
+        // 不限制会在多个进程各自执行一遍 main.java / main.js，日志表现为同一条输出两次
+        if (!HeartbeatManager.isMainProcess()) {
             return;
         }
-        lastPluginLoadTime = now;
-        PluginManager.initAllPluginForCurrent();
+        synchronized (PLUGIN_LOAD_LOCK) {
+            String uin = QQCurrentEnv.getCurrentUin();
+            // 同一账号只自动加载一次：启动兜底、QQAppInterface 回调、延迟任务可能多次调用，
+            // 之前仅靠 10 秒时间窗，超过后仍会 stop + start 重跑一遍脚本
+            if (pluginsLoaded && java.util.Objects.equals(lastPluginLoadUin, uin)) {
+                return;
+            }
+            lastPluginLoadUin = uin;
+            PluginManager.initAllPluginForCurrent();
+            pluginsLoaded = true;
+        }
     }
 
     private static void loadApiHook() {

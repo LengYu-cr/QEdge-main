@@ -67,8 +67,14 @@ public class GrayTipDelete extends BaseSwitchHookItem {
 
     /** 每个宿主类的提示文字获取方法只解析一次 */
     private static final Map<Class<?>, List<Method>> grayViewMethodCache = new ConcurrentHashMap<>();
+    /** 每个宿主类首次成功取到提示文字 View 的方法，之后只调它，不再逐个试 */
+    private static final Map<Class<?>, Method> resolvedTipMethodCache = new ConcurrentHashMap<>();
     /** 每个宿主类的 GrayTipsMsgItem 获取方法只解析一次（负结果同样缓存） */
     private static final Map<Class<?>, Object> msgItemMethodCache = new ConcurrentHashMap<>();
+    /** 每个宿主类存放 GrayTipsMsgItem 的字段只扫描一次（负结果同样缓存），避免绑定时反复 getDeclaredFields */
+    private static final Map<Class<?>, Object> msgItemFieldCache = new ConcurrentHashMap<>();
+    /** 已提示过缺信息的类，避免滚动时对同一类反复打日志 */
+    private static final java.util.Set<Class<?>> warnedClasses = ConcurrentHashMap.newKeySet();
     private static final Object METHOD_NOT_FOUND = new Object();
 
     /** 长按判定状态（同屏只会有一根手指在按，单例状态即可） */
@@ -210,20 +216,20 @@ public class GrayTipDelete extends BaseSwitchHookItem {
                 msgItem = findFieldByType(component, CLS_GRAY_TIPS_ITEM);
             }
             if (msgItem == null) {
-                LogUtils.w(TAG, "msgItem is null");
+                warnOnce(component.getClass(), "msgItem is null");
                 return;
             }
 
             Object recordObj = ReflectUtils.callMethod(msgItem, "getMsgRecord");
             if (!(recordObj instanceof MsgRecord)) {
-                LogUtils.w(TAG, "msgRecord invalid: " + recordObj);
+                warnOnce(component.getClass(), "msgRecord invalid: " + recordObj);
                 return;
             }
             MsgRecord record = (MsgRecord) recordObj;
 
             View tipView = resolveTipView(component);
             if (tipView == null) {
-                LogUtils.w(TAG, "tipView is null");
+                warnOnce(component.getClass(), "tipView is null");
                 return;
             }
 
@@ -300,6 +306,13 @@ public class GrayTipDelete extends BaseSwitchHookItem {
     /** 取灰字提示里的文字 View（QQ Q1/z2，TIM F2/C2/V1/T1 等） */
     private static View resolveTipView(Object component) {
         Class<?> clazz = component.getClass();
+        // 首次命中后固定只用那个方法，避免每次绑定把一堆取 View 的方法逐个 invoke
+        Method resolved = resolvedTipMethodCache.get(clazz);
+        if (resolved != null) {
+            Object view = invokeQuietly(resolved, component);
+            if (view instanceof View) return (View) view;
+            resolvedTipMethodCache.remove(clazz);
+        }
         List<Method> methods = grayViewMethodCache.get(clazz);
         if (methods == null) {
             methods = findTipViewMethods(clazz);
@@ -307,13 +320,25 @@ public class GrayTipDelete extends BaseSwitchHookItem {
             grayViewMethodCache.put(clazz, methods);
         }
         for (Method method : methods) {
-            try {
-                Object view = method.invoke(component);
-                if (view instanceof View) return (View) view;
-            } catch (Throwable ignored) {
+            Object view = invokeQuietly(method, component);
+            if (view instanceof View) {
+                resolvedTipMethodCache.put(clazz, method);
+                return (View) view;
             }
         }
         return null;
+    }
+
+    private static Object invokeQuietly(Method method, Object target) {
+        try {
+            return method.invoke(target);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void warnOnce(Class<?> clazz, String message) {
+        if (warnedClasses.add(clazz)) LogUtils.w(TAG, clazz.getSimpleName() + ": " + message);
     }
 
     /** 当前绑定的 GrayTipsMsgItem：优先按返回类型匹配，避免依赖混淆后的短方法名 */
@@ -377,19 +402,31 @@ public class GrayTipDelete extends BaseSwitchHookItem {
     }
 
     private static Object findFieldByType(Object target, String typeName) {
-        for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-            for (java.lang.reflect.Field field : c.getDeclaredFields()) {
-                if (typeName.equals(field.getType().getName())) {
-                    try {
-                        field.setAccessible(true);
-                        return field.get(target);
-                    } catch (Throwable ignored) {
-                        return null;
+        // getDeclaredFields 每次都会拷贝数组，按类缓存扫描结果，避免绑定时反复扫描
+        Class<?> start = target.getClass();
+        Object cached = msgItemFieldCache.get(start);
+        java.lang.reflect.Field field;
+        if (cached == null) {
+            field = null;
+            for (Class<?> c = start; c != null && c != Object.class && field == null; c = c.getSuperclass()) {
+                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                    if (typeName.equals(f.getType().getName())) {
+                        f.setAccessible(true);
+                        field = f;
+                        break;
                     }
                 }
             }
+            msgItemFieldCache.put(start, field != null ? field : METHOD_NOT_FOUND);
+        } else {
+            field = cached == METHOD_NOT_FOUND ? null : (java.lang.reflect.Field) cached;
         }
-        return null;
+        if (field == null) return null;
+        try {
+            return field.get(target);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /** 长按弹窗：删除该条灰字消息 */

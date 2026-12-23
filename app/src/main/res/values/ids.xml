@@ -2,4 +2,6 @@
 <resources>
     <!-- 作为 View.setTag(int, Object) 的 key，必须是本应用的资源 id（0x7f...） -->
     <item name="repeat_icon_tag" type="id" />
+    <item name="repeat_overlay_tag" type="id" />
+    <item name="repeat_padding_tag" type="id" />
 </resources>
