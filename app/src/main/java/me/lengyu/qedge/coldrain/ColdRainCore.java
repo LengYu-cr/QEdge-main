@@ -59,7 +59,7 @@ public class ColdRainCore {
     private Context context;
     private JSONObject configData = new JSONObject();
     private File configFile;
-    private boolean initialized = false;
+    private volatile boolean initialized = false;
     private long lastFileModified = 0;
 
     /** 配置读写共用锁：loadConfig/saveConfig 与所有 get/set 都走它，避免多进程/多线程读到半截内容 */
@@ -132,6 +132,7 @@ public class ColdRainCore {
 
     public void init(Context ctx) {
         if (initialized) return;
+        if (me.lengyu.qedge.hook.HeartbeatManager.isBanned()) return;
         // 只在宿主主进程 / 模块自身进程初始化：QQ 的 :MSF、:tool、:peak 等子进程若各持一份
         // 内存配置并整份落盘，页面关掉的开关会被其它进程的旧快照覆盖回开，表现为「关了还能用」
         if (!shouldInitInThisProcess()) return;
@@ -151,6 +152,19 @@ public class ColdRainCore {
         HourlyChimeFeature.startTimer(this);
         // 冷雨AI 独立运行：只受 ai_enabled 控制，与冷雨Java 总开关无关
         ColdRainAi.getInstance().init(context);
+    }
+
+    /** 账号被拉黑时立即停止冷雨相关定时器、MCP 服务与 AI 回调 */
+    public void shutdown() {
+        initialized = false;
+        try {
+            HourlyChimeFeature.stopTimer();
+        } catch (Throwable ignored) {
+        }
+        try {
+            ColdRainAi.getInstance().shutdown();
+        } catch (Throwable ignored) {
+        }
     }
 
     private File dataDir;

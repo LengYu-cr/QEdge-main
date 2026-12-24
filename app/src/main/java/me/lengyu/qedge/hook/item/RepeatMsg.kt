@@ -4,8 +4,18 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.ImageDecoder
+import android.graphics.PixelFormat
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
@@ -13,7 +23,9 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import me.lengyu.qedge.R
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
@@ -23,6 +35,7 @@ import me.lengyu.qedge.ui.components.dialogs.RepeatMsgAction
 import me.lengyu.qedge.ui.components.dialogs.RepeatMsgActionDialog
 import me.lengyu.qedge.ui.components.dialogs.showVideoParseSheet
 import me.lengyu.qedge.ui.components.dialogs.RawTextDialog
+import me.lengyu.qedge.ui.components.dialogs.TextInputDialog
 import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
@@ -78,6 +91,9 @@ class RepeatMsg : BaseSwitchHookItem() {
 
         /** 自定义图标路径/修改时间的校验间隔：高频回调里不每次都碰文件系统 */
         private const val ICON_CHECK_INTERVAL_MS = 1000L
+
+        /** 本地替换图片解码时的最长边，防止相册大图直接吃满内存 */
+        private const val MAX_LOCAL_IMAGE_SIDE = 1440
 
         @Volatile
         private var cachedTargetMethod: Method? = null
@@ -298,12 +314,554 @@ class RepeatMsg : BaseSwitchHookItem() {
     private var lastClickTime = 0L
     private val doubleTapTimes = java.util.WeakHashMap<View, Long>()
 
+    // ==================== 本地修改文本消息显示 ====================
+
+    /** 本地修改后的文本消息：key = peerUid_msgId → 修改后的文本（仅内存，重启恢复） */
+    private val editedTexts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 当前绑定过的消息条目根视图 → 所属消息 key，用于保存后立刻刷新可见气泡 */
+    private val trackedItemRoots = java.util.WeakHashMap<View, String>()
+
+    /** 挂在消息根视图上的本地修改标记：记录原文与目标 TextView，恢复原文时用 */
+    private class EditedViewTag(
+        val key: String,
+        val originalChars: CharSequence,
+        val textView: TextView
+    )
+
+    private fun editKeyOf(record: MsgRecord): String {
+        val seq = if (record.msgId != 0L) record.msgId else record.msgSeq
+        return "${record.peerUid}_$seq"
+    }
+
+    /**
+     * 取出消息里的文字部分：纯文本消息就是全文，图文/图+文混排就是气泡里那段文字。
+     * 没有任何文字元素（纯图片、语音、文件等）返回 null。
+     */
+    private fun plainTextOf(record: MsgRecord): String? {
+        val elements = record.elements ?: return null
+        val text = elements
+            .filter { it.elementType == 1 }
+            .mapNotNull { it.textElement?.content }
+            .joinToString("")
+        return text.ifEmpty { null }
+    }
+
+    /** 在消息视图里按内容找到显示原文的那一个 TextView（气泡文本） */
+    private fun findTextViewByText(root: View, text: String, depth: Int = 0): TextView? {
+        if (depth > 12) return null
+        if (root is TextView && root.text?.toString() == text) return root
+        if (root !is ViewGroup) return null
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i) ?: continue
+            findTextViewByText(child, text, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    /** view 是否还在 root 这棵子树里（防止列表复用后旧 TextView 指向别处） */
+    private fun isUnder(view: View, root: View): Boolean {
+        var current: View? = view
+        var depth = 0
+        while (current != null && depth < 16) {
+            if (current === root) return true
+            current = current.parent as? View
+            depth++
+        }
+        return false
+    }
+
+    /**
+     * 把本地文本修改应用到某条消息视图上：有修改就替换气泡文字，修改被清除时还原原文。
+     * 视图被回收给别的消息时只清掉旧标记，绝不回写旧原文（否则会覆盖新消息的文字）。
+     */
+    private fun applyLocalTextEdit(root: View, record: MsgRecord) {
+        val key = editKeyOf(record)
+        val applied = root.getTag(R.id.repeat_edit_tag) as? EditedViewTag
+        if (applied != null && applied.key != key) {
+            root.setTag(R.id.repeat_edit_tag, null)
+            return
+        }
+
+        val edited = editedTexts[key]
+        if (edited == null) {
+            if (applied != null) {
+                runCatching { applied.textView.text = applied.originalChars }
+                root.setTag(R.id.repeat_edit_tag, null)
+            }
+            return
+        }
+
+        val original = plainTextOf(record) ?: return
+        var target = applied?.takeIf { it.key == key }?.textView
+        if (target == null || !isUnder(target, root)) {
+            // 首次修改（或视图被重建）：先按原文定位气泡文本，找不到再按已修改后的文字找
+            val byOriginal = findTextViewByText(root, original)
+            val found = byOriginal ?: findTextViewByText(root, edited) ?: return
+            target = found
+            val originalChars: CharSequence = if (byOriginal != null) (found.text ?: original) else original
+            root.setTag(R.id.repeat_edit_tag, EditedViewTag(key, originalChars, found))
+        }
+        if (target.text?.toString() != edited) {
+            target.text = edited
+        }
+    }
+
+    /**
+     * 保存/清除本地文本修改，并立刻刷新已绑定过这条消息的可见气泡。
+     * 传入空串视为恢复原文。
+     */
+    private fun setLocalTextEdit(record: MsgRecord, newText: String) {
+        val key = editKeyOf(record)
+        val original = plainTextOf(record) ?: return
+        if (newText.isBlank() || newText == original) {
+            editedTexts.remove(key)
+            Toasts.showCustomToast("已恢复原文本")
+        } else {
+            editedTexts[key] = newText
+            Toasts.showCustomToast("已修改本机显示")
+        }
+
+        val snapshot = trackedRootsSnapshot()
+        for ((root, rootKey) in snapshot) {
+            if (rootKey != key) continue
+            runCatching { applyLocalTextEdit(root, record) }
+        }
+    }
+
+    /** WeakHashMap 的条目可能被 GC 并发清掉，拷贝时兜一下 */
+    private fun trackedRootsSnapshot(): List<Pair<View, String>> =
+        runCatching { trackedItemRoots.entries.map { it.key to it.value } }.getOrElse { emptyList() }
+
+    // ==================== 本地替换图片显示 ====================
+
+    /**
+     * 本地替换后的图片：key = peerUid_msgId → (图片序号 → 替换图)。
+     * 多图/图文混排消息可以同时替换其中任意多张。
+     */
+    private val replacedImages =
+        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<Int, LocalImage>>()
+
+    /** 等宿主把相册结果送回来的回调（宿主不认识这个请求码，结果由这里吞掉） */
+    private val pendingImagePick =
+        java.util.concurrent.ConcurrentHashMap<Int, (Int, Intent?) -> Unit>()
+
+    /** 自增请求码，避免和宿主自己的请求码撞车，也避免上一次未消费的回调串味 */
+    private val pickRequestSeed = java.util.concurrent.atomic.AtomicInteger(0x5E1100)
+    private var resultHookInstalled = false
+
+    /** 解码后的替换图：动图（GIF/WebP）是 AnimatedImageDrawable，会一直播放 */
+    private class LocalImage(val drawable: Drawable, val width: Int, val height: Int)
+
+    /** 已经贴到某个条目上的一张替换图：记录目标 ImageView、叠加层与原始尺寸 */
+    private class AppliedImage(
+        val index: Int,
+        val view: View,
+        val wrapper: CenterCropDrawable,
+        val image: LocalImage,
+        /** 原 LayoutParams 的宽高，撤回时写回 */
+        val originalLpWidth: Int,
+        val originalLpHeight: Int,
+        /** 原图显示出来的宽高，作为新图尺寸的计算基准，避免多次修改后越来越小 */
+        val boxWidth: Int,
+        val boxHeight: Int
+    ) {
+        /** 跟随目标视图尺寸变化同步叠加层边界（宿主自己调整大小时也不会画歪） */
+        var layoutListener: View.OnLayoutChangeListener? = null
+    }
+
+    /** 挂在消息根视图上的标记：一条消息可能有多张图片被替换，按序号各自叠加 */
+    private class ReplacedImagesTag(val key: String) {
+        val applied = HashMap<Int, AppliedImage>()
+    }
+
+    /**
+     * 叠加在图片上、按视图尺寸居中裁剪绘制的 Drawable。
+     * 内层可以是普通图也可以是动图：把回调转到自己身上，动图的重绘请求能顺着 overlay 生效。
+     * 放在 ViewOverlay 里不参与布局，也不会拦截触摸，宿主的点击逻辑保持不变。
+     */
+    private class CenterCropDrawable(private val inner: Drawable) : Drawable(), Drawable.Callback {
+
+        init {
+            inner.callback = this
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.isEmpty) return
+            val iw = inner.intrinsicWidth
+            val ih = inner.intrinsicHeight
+            if (iw <= 0 || ih <= 0) return
+            val scale = maxOf(b.width().toFloat() / iw, b.height().toFloat() / ih)
+            val dx = b.left + (b.width() - iw * scale) / 2f
+            val dy = b.top + (b.height() - ih * scale) / 2f
+            canvas.save()
+            canvas.clipRect(b)
+            canvas.translate(dx, dy)
+            canvas.scale(scale, scale)
+            inner.setBounds(0, 0, iw, ih)
+            inner.draw(canvas)
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) {
+            inner.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            inner.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+        override fun invalidateDrawable(who: Drawable) {
+            invalidateSelf()
+        }
+
+        override fun scheduleDrawable(who: Drawable, what: Runnable, `when`: Long) {
+            scheduleSelf(what, `when`)
+        }
+
+        override fun unscheduleDrawable(who: Drawable, what: Runnable) {
+            unscheduleSelf(what)
+        }
+    }
+
+    /** 消息里图片元素的个数（图文混排 / 多图消息会大于 1） */
+    private fun picCountOf(record: MsgRecord): Int =
+        record.elements?.count { it.elementType == 2 } ?: 0
+
+    /**
+     * 在气泡里按显示顺序找第 index 张图片对应的 ImageView。
+     * 用屏幕绝对坐标排序（top/left 是相对各自父容器的，嵌套网格里会排错）；
+     * 找不到对应序号时返回 null，宁可不贴也不能贴到别的图上。
+     */
+    private fun findImageTarget(root: View, index: Int): View? {
+        val container: ViewGroup =
+            (root as? ViewGroup)?.let { findBubbleInTemplate(it, 0) } ?: (root as? ViewGroup) ?: return null
+        val minSide = (24 * root.resources.displayMetrics.density).toInt()
+        val candidates = ArrayList<View>()
+        val location = IntArray(2)
+
+        fun scan(view: View) {
+            if (view is ImageView && view.getTag(ICON_TAG_KEY) == null &&
+                view.visibility == View.VISIBLE &&
+                view.width >= minSide && view.height >= minSide
+            ) {
+                candidates.add(view)
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    view.getChildAt(i)?.let { scan(it) }
+                }
+            }
+        }
+        scan(container)
+        if (candidates.isEmpty()) return null
+
+        // 面积明显偏小的（表情、角标、占位小图标）不参与排序，避免顶掉真实图片的序号
+        val maxArea = candidates.maxOf { it.width * it.height }
+        candidates.removeAll { it.width * it.height < maxArea / 4 }
+        if (index !in candidates.indices) return null
+
+        candidates.sortWith(compareBy(
+            {
+                it.getLocationInWindow(location)
+                location[1]
+            },
+            {
+                it.getLocationInWindow(location)
+                location[0]
+            }
+        ))
+        return candidates.getOrNull(index)
+    }
+
+    /** 摘掉一张已贴上的替换图：移除叠加层、停掉动图、把视图尺寸还原 */
+    private fun detachApplied(applied: AppliedImage) {
+        applied.layoutListener?.let { runCatching { applied.view.removeOnLayoutChangeListener(it) } }
+        applied.layoutListener = null
+        runCatching { applied.view.overlay.remove(applied.wrapper) }
+        // 动图要停掉并断开回调，否则会一直在后台请求重绘
+        runCatching {
+            (applied.image.drawable as? AnimatedImageDrawable)?.stop()
+            applied.image.drawable.callback = null
+        }
+        // 把视图尺寸还原成原图时的布局参数，让气泡重新测量
+        runCatching {
+            val lp = applied.view.layoutParams ?: return@runCatching
+            if (lp.width == applied.originalLpWidth && lp.height == applied.originalLpHeight) return@runCatching
+            lp.width = applied.originalLpWidth
+            lp.height = applied.originalLpHeight
+            applied.view.layoutParams = lp
+            applied.view.requestLayout()
+        }
+    }
+
+    private fun detachAll(tag: ReplacedImagesTag) {
+        tag.applied.values.forEach { detachApplied(it) }
+        tag.applied.clear()
+    }
+
+    /** 在原图显示框内按新图宽高比算尺寸（等比缩放，不放大超出原框） */
+    private fun fitSizeInBox(image: LocalImage, boxWidth: Int, boxHeight: Int): Pair<Int, Int> {
+        if (boxWidth <= 0 || boxHeight <= 0 || image.width <= 0 || image.height <= 0) {
+            return boxWidth to boxHeight
+        }
+        val targetAspect = image.width.toFloat() / image.height
+        val boxAspect = boxWidth.toFloat() / boxHeight
+        return if (targetAspect >= boxAspect) {
+            val width = boxWidth
+            width to (width / targetAspect).toInt().coerceAtLeast(1)
+        } else {
+            val height = boxHeight
+            (height * targetAspect).toInt().coerceAtLeast(1) to height
+        }
+    }
+
+    /** 按新图比例改图片视图的宽高，让气泡跟着变形；叠加层边界随后按实际尺寸刷新 */
+    private fun applyImageSize(applied: AppliedImage) {
+        runCatching {
+            val lp = applied.view.layoutParams ?: return@runCatching
+            val (width, height) = fitSizeInBox(applied.image, applied.boxWidth, applied.boxHeight)
+            if (lp.width == width && lp.height == height) return@runCatching
+            lp.width = width
+            lp.height = height
+            applied.view.layoutParams = lp
+            applied.view.requestLayout()
+        }
+        applied.view.post {
+            runCatching { applied.wrapper.setBounds(0, 0, applied.view.width, applied.view.height) }
+        }
+    }
+
+    /**
+     * 把本地替换的图片逐张叠到消息视图上；替换被清除或视图被回收给别的消息时移除对应叠加层。
+     */
+    private fun applyLocalImageReplace(root: View, record: MsgRecord) {
+        val key = editKeyOf(record)
+        var tag = root.getTag(R.id.repeat_image_tag) as? ReplacedImagesTag
+
+        // 视图被回收给别的消息：只摘掉叠加层，绝不把旧图贴到新消息上
+        if (tag != null && tag.key != key) {
+            detachAll(tag)
+            tag = null
+            root.setTag(R.id.repeat_image_tag, null)
+        }
+
+        val replacements = replacedImages[key]
+        if (replacements.isNullOrEmpty()) {
+            if (tag != null) {
+                detachAll(tag)
+                root.setTag(R.id.repeat_image_tag, null)
+            }
+            return
+        }
+        if (tag == null) {
+            tag = ReplacedImagesTag(key)
+            root.setTag(R.id.repeat_image_tag, tag)
+        }
+
+        // 先撤掉已经不成立的：替换被删、换了新图、或目标视图被复用走了
+        val iterator = tag.applied.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val applied = entry.value
+            val image = replacements[entry.key]
+            if (image == null || image !== applied.image || !isUnder(applied.view, root)) {
+                detachApplied(applied)
+                iterator.remove()
+            }
+        }
+
+        // 再给还没贴上的新图叠加
+        for ((index, image) in replacements) {
+            val existing = tag.applied[index]
+            if (existing != null) {
+                // 已经贴好，重新套一遍尺寸（宿主可能把布局参数改回去了）
+                applyImageSize(existing)
+                continue
+            }
+            val target = findImageTarget(root, index) ?: continue
+            if (target.width <= 0 || target.height <= 0) continue
+            val lp = target.layoutParams
+            val wrapper = CenterCropDrawable(image.drawable)
+            wrapper.setBounds(0, 0, target.width, target.height)
+            target.overlay.add(wrapper)
+            // 动图需要在挂上去之后启动；静态图这个分支不会命中
+            (image.drawable as? AnimatedImageDrawable)?.start()
+            val applied = AppliedImage(
+                index = index,
+                view = target,
+                wrapper = wrapper,
+                image = image,
+                originalLpWidth = lp?.width ?: target.width,
+                originalLpHeight = lp?.height ?: target.height,
+                boxWidth = target.width,
+                boxHeight = target.height
+            )
+            // 目标视图自己变尺寸（图片加载完、宿主重排）时同步叠加层边界，避免画错位置
+            val listener = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                runCatching { applied.wrapper.setBounds(0, 0, view.width, view.height) }
+            }
+            applied.layoutListener = listener
+            target.addOnLayoutChangeListener(listener)
+            tag.applied[index] = applied
+            applyImageSize(applied)
+        }
+    }
+
+    /** 保存替换图并刷新已绑定过这条消息的可见气泡 */
+    private fun setLocalImageReplace(record: MsgRecord, image: LocalImage, index: Int) {
+        val key = editKeyOf(record)
+        val map = replacedImages.getOrPut(key) { java.util.concurrent.ConcurrentHashMap() }
+        map[index] = image
+        refreshTrackedImage(record)
+        val tip = if (picCountOf(record) > 1) "已替换本机第 ${index + 1} 张" else "已替换本机显示"
+        Toasts.showCustomToast(tip)
+    }
+
+    private fun refreshTrackedImage(record: MsgRecord) {
+        val key = editKeyOf(record)
+        val snapshot = trackedRootsSnapshot()
+        for ((root, rootKey) in snapshot) {
+            if (rootKey != key) continue
+            runCatching { applyLocalImageReplace(root, record) }
+        }
+    }
+
+    /**
+     * 解码相册选中的图片：GIF/动态 WebP 走 ImageDecoder，拿到的 AnimatedImageDrawable 会一直播放；
+     * 静态图同样走 ImageDecoder（最长边限制在 1440，避免大图吃满内存）。
+     */
+    private fun decodePickedImage(context: Context, uri: Uri): LocalImage? {
+        val resolver = context.contentResolver ?: return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return runCatching {
+                var outWidth = 0
+                var outHeight = 0
+                val drawable = ImageDecoder.decodeDrawable(
+                    ImageDecoder.createSource(resolver, uri)
+                ) { decoder, info, _ ->
+                    val width = info.size.width
+                    val height = info.size.height
+                    outWidth = width
+                    outHeight = height
+                    val maxSide = maxOf(width, height)
+                    if (maxSide > MAX_LOCAL_IMAGE_SIDE && width > 0 && height > 0) {
+                        val scale = MAX_LOCAL_IMAGE_SIDE.toFloat() / maxSide
+                        outWidth = (width * scale).toInt().coerceAtLeast(1)
+                        outHeight = (height * scale).toInt().coerceAtLeast(1)
+                        decoder.setTargetSize(outWidth, outHeight)
+                    }
+                }
+                val width = outWidth.takeIf { it > 0 } ?: drawable.intrinsicWidth
+                val height = outHeight.takeIf { it > 0 } ?: drawable.intrinsicHeight
+                if (width <= 0 || height <= 0) null else LocalImage(drawable, width, height)
+            }.getOrNull()
+        }
+        // 8.0 以下没有 ImageDecoder：动图会退化成静图
+        val bitmap = decodePickedBitmap(context, uri) ?: return null
+        return LocalImage(BitmapDrawable(context.resources, bitmap), bitmap.width, bitmap.height)
+    }
+
+    /** 老系统兜底：按最长边 1440 采样解码静图 */
+    private fun decodePickedBitmap(context: Context, uri: Uri): Bitmap? {
+        val resolver = context.contentResolver ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > MAX_LOCAL_IMAGE_SIDE ||
+            bounds.outHeight / sample > MAX_LOCAL_IMAGE_SIDE
+        ) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        return resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    }
+
+    /**
+     * 打开系统相册选图。宿主的请求码不认识，结果在 dispatchActivityResult 里被我们截获。
+     */
+    private fun pickImageForRecord(hostActivity: Activity, record: MsgRecord, index: Int) {
+        val requestCode = pickRequestSeed.incrementAndGet()
+        pendingImagePick[requestCode] = { resultCode, data ->
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri != null) {
+                val appContext = hostActivity.applicationContext ?: hostActivity
+                ModuleScope.launchIOJava(TAG) {
+                    val image = runCatching { decodePickedImage(appContext, uri) }.getOrNull()
+                    hostActivity.runOnUiThread {
+                        if (image == null) {
+                            Toasts.showCustomToast("读取图片失败")
+                        } else {
+                            setLocalImageReplace(record, image, index)
+                        }
+                    }
+                }
+            }
+        }
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        try {
+            hostActivity.startActivityForResult(intent, requestCode)
+        } catch (e: Throwable) {
+            pendingImagePick.remove(requestCode)
+            Toasts.showCustomToast("无法打开相册: ${e.message}")
+        }
+    }
+
+    /**
+     * 截获宿主 Activity 的结果分发：请求码是我们发出的才处理，并跳过宿主原逻辑，
+     * 免得它拿一个不认识的请求码去做事。
+     */
+    private fun installActivityResultHook() {
+        if (resultHookInstalled) return
+        try {
+            XposedBridge.hookAllMethods(
+                Activity::class.java,
+                "dispatchActivityResult",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        try {
+                            val args = param.args ?: return
+                            var code = -1
+                            var resultCode = 0
+                            for (i in args.indices) {
+                                val value = args[i] as? Int ?: continue
+                                if (!pendingImagePick.containsKey(value)) continue
+                                code = value
+                                resultCode = args.getOrNull(i + 1) as? Int ?: 0
+                                break
+                            }
+                            if (code == -1) return
+                            val callback = pendingImagePick.remove(code) ?: return
+                            val data = args.firstOrNull { it is Intent } as? Intent
+                            param.result = null
+                            callback(resultCode, data)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            )
+            resultHookInstalled = true
+        } catch (e: Throwable) {
+            LogUtils.e(TAG, "installActivityResultHook failed: ${e.message}")
+        }
+    }
+
     override fun onInit(): Boolean {
         return true
     }
 
     override fun onHook() {
         val hostCL = ReflectUtils.hostClassLoader ?: return
+        // 相册选图的结果要从宿主 Activity 里截回来
+        installActivityResultHook()
         try {
             val targetMethod = getTargetMethod(hostCL)
             if (targetMethod == null) {
@@ -363,6 +921,21 @@ class RepeatMsg : BaseSwitchHookItem() {
             val icon = ensureOwnIcon(slot)
             applyRepeatButton(icon, msgRecord)
 
+            // 原生模式没有 onBubbleBound，这里也记录条目根视图，保证文本/图片修改能落到当前气泡
+            if (editedTexts.isNotEmpty() || replacedImages.isNotEmpty()) {
+                val editRoot = findItemRoot(slot)
+                if (editRoot != null) {
+                    val bindKey = editKeyOf(msgRecord)
+                    trackedItemRoots[editRoot] = bindKey
+                    editRoot.post {
+                        // 视图可能已经被回收给别的消息，key 对不上就什么都不做
+                        if (trackedItemRoots[editRoot] != bindKey) return@post
+                        applyLocalTextEdit(editRoot, msgRecord)
+                        applyLocalImageReplace(editRoot, msgRecord)
+                    }
+                }
+            }
+
             // 让模板重新测量，把 GONE 时量成 0×0 的槽位撑回正常尺寸
             var current: View? = slot
             var depth = 0
@@ -407,9 +980,23 @@ class RepeatMsg : BaseSwitchHookItem() {
             } ?: return
             val root = rootField.get(vb) as? ViewGroup ?: return
 
+            // 记录条目根视图 → 消息 key，保存本地文本修改时能立刻刷新到可见气泡
+            val bindKey = editKeyOf(msgRecord)
+            trackedItemRoots[root] = bindKey
+
             // 延迟到当前帧绑定结束再判断，保证 QQ 自己的状态设置已经完成。
             root.post {
+                // post 可能晚于视图被回收复用：根视图已经换成别的消息时不能再拿旧 msgRecord 操作
+                if (trackedItemRoots[root] != bindKey) return@post
+                // 有本地文本修改（或上一轮留下的标记）时，把气泡文字换成修改后的内容
+                if (editedTexts.isNotEmpty() || root.getTag(R.id.repeat_edit_tag) != null) {
+                    applyLocalTextEdit(root, msgRecord)
+                }
                 if (root.width == 0 || root.height == 0) return@post
+                // 有本地替换图（或上一轮留下的标记）时把叠加层重新贴上去
+                if (replacedImages.isNotEmpty() || root.getTag(R.id.repeat_image_tag) != null) {
+                    applyLocalImageReplace(root, msgRecord)
+                }
                 val bubble = findBubbleInTemplate(root, 0)
 
                 // 模板之前挂过覆盖层（宿主可能是根布局，也可能是气泡容器）：按钮还在里面就按当前气泡
@@ -923,6 +1510,58 @@ class RepeatMsg : BaseSwitchHookItem() {
                 )
             }
 
+            // 替换本地显示：图片消息（含多图/图文混排）可替换，按序号指定，仅本机生效
+            // 视频消息是内嵌自动播放的，封面只是占位，叠图无效，所以不提供
+            val picCount = picCountOf(msgRecord)
+            if (picCount > 0) {
+                val imageKey = editKeyOf(msgRecord)
+                val replacedIndexes = replacedImages[imageKey]?.keys?.sorted() ?: emptyList()
+
+                fun restore(indexes: Collection<Int>?) {
+                    val map = replacedImages[imageKey]
+                    if (indexes == null) {
+                        replacedImages.remove(imageKey)
+                    } else if (map != null) {
+                        indexes.forEach { map.remove(it) }
+                        if (map.isEmpty()) replacedImages.remove(imageKey)
+                    }
+                    refreshTrackedImage(msgRecord)
+                    Toasts.showCustomToast("已恢复原图")
+                }
+
+                if (replacedIndexes.size == 1) {
+                    actions.add(
+                        RepeatMsgAction(
+                            "恢复原图",
+                            if (picCount > 1) "清除本机替换的第 ${replacedIndexes[0] + 1} 张图片"
+                            else "清除本机替换的图片"
+                        ) { restore(replacedIndexes) }
+                    )
+                } else if (replacedIndexes.size > 1) {
+                    for (index in replacedIndexes) {
+                        actions.add(
+                            RepeatMsgAction("恢复图片 ${index + 1}", "清除本机替换的第 ${index + 1} 张") {
+                                restore(listOf(index))
+                            }
+                        )
+                    }
+                    actions.add(
+                        RepeatMsgAction("恢复全部原图", "清除本机所有图片替换") { restore(null) }
+                    )
+                }
+
+                // 多图时逐张列出，最多 9 张，避免菜单过长
+                val limit = minOf(picCount, 9)
+                for (i in 0 until limit) {
+                    val label = if (picCount == 1) "替换图片" else "替换图片 ${i + 1}"
+                    actions.add(
+                        RepeatMsgAction(label, "从相册选一张图，仅本机显示") {
+                            pickImageForRecord(hostActivity, msgRecord, i)
+                        }
+                    )
+                }
+            }
+
             // 复制链接：视频（在线播放地址，拿不到时退回 file:// 本地路径）
             if (msgData.videoList.size > 0) {
                 actions.add(
@@ -1050,6 +1689,28 @@ class RepeatMsg : BaseSwitchHookItem() {
                     Toasts.showCustomToast("已复制消息到剪贴板")
                 }
             )
+
+            // 修改文本：仅纯文本消息，改的是本机显示，不会发给对方
+            val plainText = plainTextOf(msgRecord)
+            if (plainText != null) {
+                val editKey = editKeyOf(msgRecord)
+                actions.add(
+                    RepeatMsgAction(
+                        "修改文本",
+                        if (editedTexts.containsKey(editKey)) "仅本机可见，已修改（清空内容保存可恢复原文）"
+                        else "仅本机可见，不会影响对方看到的消息"
+                    ) {
+                        TextInputDialog(
+                            hostActivity,
+                            "修改文本",
+                            "仅修改本机显示，清空内容保存可恢复原文",
+                            editedTexts[editKey] ?: plainText
+                        ) { newText ->
+                            setLocalTextEdit(msgRecord, newText)
+                        }.show()
+                    }
+                )
+            }
 
             // 原始消息：完整展示 MsgRecord 原始内容（不格式化、不省略，可选中复制）
             actions.add(

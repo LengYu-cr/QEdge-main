@@ -1259,6 +1259,8 @@ public class PluginMethod {
         return runWithErrorHandle(() -> ExtraTool.fetchPacket(cmd, json));
     }
 
+    /** @deprecated QQ 已不再支持设置群快捷栏，接口无效 */
+    @Deprecated
     public void setGroupShortcutBar(String qun, String desc, String link, String name, String cover) {
         runWithErrorHandle(() -> ExtraTool.setGroupShortcutBar(name, desc, link, qun, cover));
     }
@@ -1423,12 +1425,31 @@ public class PluginMethod {
         runWithErrorHandle(() -> MsgTool.sendFile(qun, path, 2));
     }
 
+    /** @deprecated 请改用 recallC2CMsg(Object) / recallMsg(Object) */
+    @Deprecated
     public void recallPrivateMsg(String uin, long msgId) {
         runWithErrorHandle(() -> MsgTool.recallMsg(1, uin, msgId));
     }
 
+    /** @deprecated 请改用 recallGroupMsg(Object) / recallMsg(Object) */
+    @Deprecated
     public void recallGroupMsg(String qun, long msgId) {
         runWithErrorHandle(() -> MsgTool.recallMsg(2, qun, msgId));
+    }
+
+    /** 撤回消息（对象版）：传 MsgData 或 MsgRecord，自动按 chatType 区分好友（1）和群（2） */
+    public void recallMsg(Object msg) {
+        runWithErrorHandle(() -> ExtraTool.recallMsg(msg));
+    }
+
+    /** 撤回好友消息（对象版）：传 MsgData 或 MsgRecord */
+    public void recallC2CMsg(Object msg) {
+        runWithErrorHandle(() -> ExtraTool.recallC2CMsg(msg));
+    }
+
+    /** 撤回群消息（对象版）：传 MsgData 或 MsgRecord */
+    public void recallGroupMsg(Object msg) {
+        runWithErrorHandle(() -> ExtraTool.recallGroupMsg(msg));
     }
 
     public void addLocalGrayTipMsg(String peerUin, String jsonStr, long busiId, int chatType) {

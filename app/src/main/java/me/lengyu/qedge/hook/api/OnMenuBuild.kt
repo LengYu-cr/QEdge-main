@@ -456,7 +456,7 @@ object OnMenuBuild : BaseApiHookItem<OnMenuBuild.MenuClickListener>(), DexKitTas
         if (nativeClickListener == null) {
             LogUtils.e("OnMenuBuild", "menu icon click listener not found, selection may remain")
         } else {
-            runCatching { nativeClickListener.onClick(layout as View) }
+            runCatching { nativeClickListener.onClick((layout as Any) as View) }
                 .onFailure { LogUtils.e("OnMenuBuild", "native icon click listener failed: " + Log.getStackTraceString(it)) }
         }
         runCatching { layout.dismiss() }

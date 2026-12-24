@@ -4,15 +4,15 @@ import android.app.Activity
 import android.content.Context
 import android.view.View
 import com.tencent.qqnt.aio.activity.AIODelegate
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import me.lengyu.qedge.hook.HeartbeatManager
 import me.lengyu.qedge.lifecycle.Parasitics
 import me.lengyu.qedge.ui.core.compatibility.QEdgeBottomDialog
 import me.lengyu.qedge.ui.pages.media.MediaPanelContent
+import me.lengyu.qedge.utils.HookUtils
 import me.lengyu.qedge.utils.HttpUtils
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
@@ -151,60 +151,52 @@ object MediaPanelLoader {
         hooked = true
 
         try {
-            XposedBridge.hookAllMethods(
+            HookUtils.hookAllMethods(
                 android.widget.ImageView::class.java,
-                "onAttachedToWindow",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        try {
-                            if (!ModuleConfig.getBoolean(KEY_ENABLED, false)) return
-                            val entryMode = ModuleConfig.getString(KEY_ENTRY, "album")
-                            val targetText = ENTRY_OPTIONS[entryMode] ?: "相册"
+                "onAttachedToWindow"
+            ) { param ->
+                try {
+                    if (!ModuleConfig.getBoolean(KEY_ENABLED, false)) return@hookAllMethods
+                    val entryMode = ModuleConfig.getString(KEY_ENTRY, "album")
+                    val targetText = ENTRY_OPTIONS[entryMode] ?: "相册"
 
-                            val view = param.thisObject as android.widget.ImageView
-                            val desc = view.contentDescription
-                            if (desc != null && desc.toString().contains(targetText)) {
-                                view.post {
-                                    try {
-                                        view.setOnLongClickListener {
-                                            showMediaPanel(view)
-                                            true
-                                        }
-                                    } catch (e: Throwable) {
-                                        LogUtils.e("MediaPanelLoader", "setOnLongClickListener failed: " + e.message)
-                                    }
+                    val view = param.thisObject as android.widget.ImageView
+                    val desc = view.contentDescription
+                    if (desc != null && desc.toString().contains(targetText)) {
+                        view.post {
+                            try {
+                                view.setOnLongClickListener {
+                                    if (HeartbeatManager.isBanned()) return@setOnLongClickListener false
+                                    showMediaPanel(view)
+                                    true
                                 }
+                            } catch (e: Throwable) {
+                                LogUtils.e("MediaPanelLoader", "setOnLongClickListener failed: " + e.message)
                             }
-                        } catch (e: Throwable) {
-                            LogUtils.e("MediaPanelLoader", "afterHookedMethod failed: " + e.message)
                         }
                     }
+                } catch (e: Throwable) {
+                    LogUtils.e("MediaPanelLoader", "afterHookedMethod failed: " + e.message)
                 }
-            )
+            }
 
-            XposedBridge.hookAllMethods(
+            HookUtils.hookAllMethods(
                 AIODelegate::class.java,
-                "show",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        try {
-                            aioDelegate = param.thisObject as AIODelegate
-                        } catch (e: Throwable) {
-                            LogUtils.e("MediaPanelLoader", "hook AIODelegate.show failed: " + e.message)
-                        }
-                    }
+                "show"
+            ) { param ->
+                try {
+                    aioDelegate = param.thisObject as AIODelegate
+                } catch (e: Throwable) {
+                    LogUtils.e("MediaPanelLoader", "hook AIODelegate.show failed: " + e.message)
                 }
-            )
+            }
 
-            XposedBridge.hookAllMethods(
+            HookUtils.hookAllMethods(
                 AIODelegate::class.java,
-                "hide",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        aioDelegate = null
-                    }
-                }
-            )
+                "hide"
+            ) { _ ->
+                aioDelegate = null
+            }
         } catch (e: Throwable) {
             LogUtils.e("MediaPanelLoader", "loadHook failed: " + e.message)
         }
@@ -245,6 +237,7 @@ object MediaPanelLoader {
     }
 
     private fun showMediaPanel(view: View) {
+        if (HeartbeatManager.isBanned()) return
         val hostActivity = QQCurrentEnv.getActivity() ?: (view.context as? Activity)
         if (hostActivity == null || hostActivity.isFinishing || hostActivity.isDestroyed) {
             LogUtils.e("MediaPanelLoader", "skip showMediaPanel: host activity invalid")

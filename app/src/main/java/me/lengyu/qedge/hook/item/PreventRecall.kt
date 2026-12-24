@@ -17,6 +17,9 @@ import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.ReflectUtils
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
 import me.lengyu.qedge.utils.qq.FriendTool
+import me.lengyu.qedge.utils.qq.QQServiceHelper
+import me.lengyu.qedge.utils.qq.TroopTool
+import com.tencent.qqnt.ntrelation.friendsinfo.api.IFriendsInfoService
 import me.lengyu.qedge.utils.reflect.ClassUtils
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
@@ -48,6 +51,10 @@ class PreventRecall : BaseSwitchHookItem() {
         private const val MSG_TYPE_GROUP_TIP = 732
         private const val AIO_MSG_ITEM_CLASS = "com.tencent.mobileqq.aio.msg.AIOMsgItem"
 
+        /** 撤回者显示名特殊标记：自己撤回自己的消息 / 自己撤回别人的消息 */
+        private const val NAME_SELF = "\u0000self"
+        private const val NAME_SELF_RECALL_OTHER = "\u0000self_op"
+
         /** 按 VB 的 Class 缓存 AIOMsgItem 字段（视图复用同一 Class，命中后 O(1)） */
         private val aioMsgItemFieldCache = java.util.concurrent.ConcurrentHashMap<Class<*>, Any>()
         private val FIELD_NOT_FOUND = Any()
@@ -63,13 +70,25 @@ class PreventRecall : BaseSwitchHookItem() {
         val operatorUid: String,
         val chatType: Int,  // 1 = C2C, 2 = Group
         val msgSeq: Int,
-        val groupUin: String? = null
+        val groupUin: String? = null,
+        // C2C 的对端 uin，用于拼 lookup key；群聊直接用 groupUin
+        val peerKey: String = operatorUid,
+        // 被撤回消息的原发送者 uid，用于区分「撤回自己的消息」和「管理员撤回他人消息」
+        val senderUid: String = ""
     ) {
-        val key: String get() = if (chatType == 2 && groupUin != null) "${groupUin}_$msgSeq" else "${operatorUid}_$msgSeq"
+        val key: String get() = if (chatType == 2 && groupUin != null) "${groupUin}_$msgSeq" else "${peerKey}_$msgSeq"
     }
 
     /** 内存索引：key = peerUid/groupUin_msgSeq → RecallMeta */
     private val recallMetaMap = ConcurrentHashMap<String, RecallMeta>()
+
+    /** 撤回者显示名缓存：key = RecallMeta.key */
+    private val recallOperatorNames = ConcurrentHashMap<String, String>()
+
+    /** 名称解析可能要走群成员/好友接口，不能阻塞推送线程和主线程 */
+    private val nameResolveExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PreventRecallName").apply { isDaemon = true }
+    }
 
     // ==================== 实时视图刷新 ====================
 
@@ -412,6 +431,7 @@ class PreventRecall : BaseSwitchHookItem() {
         }
         if (result.recallMeta != null) {
             recallMetaMap[result.recallMeta.key] = result.recallMeta
+            resolveRecallOperatorName(result.recallMeta)
             mainHandler.postDelayed({
                 if (currentAIOList?.get() == null) {
                     // 消息列表还没定位到，等待视图绑定后再刷新
@@ -735,16 +755,17 @@ class PreventRecall : BaseSwitchHookItem() {
         val keyUin = if (peerUin == currentUin) operatorUin else peerUin
         // LogUtils.d(TAG, "c2c meta: peer=$peerUid->$peerUin op=$operatorUid->$operatorUin seq=$msgSeq key=${keyUin}_$msgSeq")
 
-        return RecallMeta(keyUin, 1, msgSeq)
+        return RecallMeta(operatorUid, 1, msgSeq, peerKey = keyUin)
     }
 
     /**
      * 从 GroupRecallOperationInfo 中提取撤回元数据（不含前7字节头部）
-     * 结构：GroupRecallOperationInfo(4: peerId, 11: info(1: operatorUid, 3: msgInfo(1: msgSeq)))
+     * 结构：GroupRecallOperationInfo(4: peerId, 11: info(1: operatorUid, 3: msgInfo(1: msgSeq, 6: senderUid)))
      */
     private fun extractGroupRecallMeta(bytes: ByteArray): RecallMeta? {
         var groupUin: String? = null
         var operatorUid: String? = null
+        var senderUid = ""
         var msgSeq = 0
         var index = 0
         while (index < bytes.size) {
@@ -791,6 +812,10 @@ class PreventRecall : BaseSwitchHookItem() {
                                         val mv = readVarInt(msgInfoBytes, mi) ?: break
                                         msgSeq = mv.value
                                         mi = mv.nextIndex
+                                    } else if (mfn == 6 && mwt == 2) {
+                                        val mv = readVarInt(msgInfoBytes, mi) ?: break
+                                        senderUid = String(msgInfoBytes, mv.nextIndex, mv.value, Charsets.UTF_8)
+                                        mi = mv.nextIndex + mv.value
                                     } else {
                                         mi = skipProtoField(msgInfoBytes, mi, mwt) ?: break
                                     }
@@ -810,7 +835,7 @@ class PreventRecall : BaseSwitchHookItem() {
             }
         }
         if (groupUin == null || operatorUid == null) return null
-        return RecallMeta(operatorUid, 2, msgSeq, groupUin)
+        return RecallMeta(operatorUid, 2, msgSeq, groupUin, senderUid = senderUid)
     }
 
     /**
@@ -1032,6 +1057,135 @@ class PreventRecall : BaseSwitchHookItem() {
         return null
     }
 
+    // ==================== 撤回者名称解析 ====================
+
+    /**
+     * 异步解析撤回者显示名，结果写回 recallOperatorNames 并刷新界面标签。
+     * 群聊取群名片/群昵称；私聊取好友备注/昵称；本人撤回统一显示「你」
+     */
+    private fun resolveRecallOperatorName(meta: RecallMeta) {
+        nameResolveExecutor.execute {
+            val name = try {
+                lookupRecallOperatorName(meta)
+            } catch (e: Exception) {
+                LogUtils.e(TAG, "lookupRecallOperatorName error: ${e.message}")
+                null
+            }
+            if (!name.isNullOrEmpty() && recallOperatorNames.putIfAbsent(meta.key, name) == null) {
+                mainHandler.post { refreshVisibleRecallLabels() }
+            }
+        }
+    }
+
+    private fun lookupRecallOperatorName(meta: RecallMeta): String? {
+        var currentUin = QQCurrentEnv.getCurrentUin().orEmpty()
+        val currentUid = QQCurrentEnv.getCurrentUid()
+
+        // QQCurrentEnv.getCurrentUid() 在不同版本可能取不到，用 uin 反查兜底
+        val selfUids = HashSet<String>()
+        if (!currentUid.isNullOrEmpty()) selfUids.add(currentUid)
+        if (currentUin.isNotEmpty()) {
+            val uidFromUin = FriendTool.getUidFromUin(currentUin)
+            if (!uidFromUin.isNullOrEmpty() && FriendTool.isValidUid(uidFromUin)) {
+                selfUids.add(uidFromUin)
+            }
+        }
+        // uin 没取到时用 uid 反查兜底
+        if (currentUin.isEmpty()) {
+            val selfUid = selfUids.firstOrNull() ?: ""
+            if (selfUid.isNotEmpty()) {
+                val uinFromUid = FriendTool.getUinFromUid(selfUid) ?: ""
+                if (FriendTool.isValidUin(uinFromUid)) currentUin = uinFromUid
+            }
+        }
+
+        val operatorUin = resolveOperatorUin(meta.operatorUid)
+        val operatorIsSelf = (meta.operatorUid.isNotEmpty() && selfUids.contains(meta.operatorUid)) ||
+            (operatorUin.isNotEmpty() && currentUin.isNotEmpty() && operatorUin == currentUin)
+
+        if (meta.chatType != 2) {
+            // 私聊只能撤回自己发的消息，撤回人就是发送者
+            return NAME_SELF
+        }
+
+        // 群聊：撤回人和消息发送者是同一个人就显示自己
+        if (meta.senderUid.isNotEmpty() && meta.senderUid == meta.operatorUid) return NAME_SELF
+        if (operatorIsSelf) return NAME_SELF_RECALL_OTHER
+
+        val groupUin = meta.groupUin ?: return null
+        if (operatorUin.isNotEmpty()) {
+            val memberName = try {
+                TroopTool.getMemberInfo(groupUin, operatorUin).uinName
+            } catch (_: Exception) {
+                ""
+            }
+            if (!memberName.isNullOrEmpty()) return memberName
+        }
+        return lookupFriendName(meta.operatorUid)
+    }
+
+    private fun resolveOperatorUin(operatorUid: String): String {
+        if (operatorUid.isEmpty()) return ""
+        val cached = FriendTool.getUinFromUidWithCache(operatorUid) ?: ""
+        if (cached.isNotEmpty()) return cached
+        val direct = FriendTool.getUinFromUid(operatorUid) ?: ""
+        return if (FriendTool.isValidUin(direct)) direct else ""
+    }
+
+    /**
+     * 判定撤回操作者是不是自己（用于「别人的消息被我撤回」）
+     */
+    private fun isSelfOperator(meta: RecallMeta): Boolean {
+        val operatorUid = meta.operatorUid
+        if (operatorUid.isEmpty()) return false
+        val currentUid = QQCurrentEnv.getCurrentUid()
+        if (!currentUid.isNullOrEmpty() && operatorUid == currentUid) return true
+        val currentUin = QQCurrentEnv.getCurrentUin().orEmpty()
+        if (currentUin.isEmpty()) return false
+        val uidFromUin = FriendTool.getUidFromUin(currentUin)
+        if (!uidFromUin.isNullOrEmpty() && uidFromUin == operatorUid) return true
+        val operatorUin = resolveOperatorUin(operatorUid)
+        return operatorUin.isNotEmpty() && operatorUin == currentUin
+    }
+
+    /**
+     * 判定撤回人和发消息人是不是同一个人：是就显示「自己」
+     */
+    private fun isSenderRecall(meta: RecallMeta, msgRecord: Any): Boolean {
+        if (meta.operatorUid.isEmpty()) return false
+        val senderUid = try {
+            ReflectUtils.callMethod(msgRecord, "getSenderUid") as? String
+        } catch (_: Exception) {
+            null
+        }
+        if (senderUid.isNullOrEmpty()) return false
+        return senderUid == meta.operatorUid
+    }
+
+    /** 好友备注优先，其次好友昵称；查不到返回 null */
+    private fun lookupFriendName(uid: String): String? {
+        if (uid.isEmpty()) return null
+        return try {
+            val service = QQServiceHelper.getApi(IFriendsInfoService::class.java) ?: return null
+            val remark = service.getRemarkWithUid(uid, "")
+            if (!remark.isNullOrEmpty()) return remark
+            val nick = service.getNickWithUid(uid, "")
+            if (!nick.isNullOrEmpty()) return nick
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildRecallPromptText(key: String): String {
+        val name = recallOperatorNames[key] ?: return "消息已撤回"
+        return when (name) {
+            NAME_SELF -> "消息已被自己撤回"
+            NAME_SELF_RECALL_OTHER -> "消息已被我撤回"
+            else -> "消息已被${name}撤回"
+        }
+    }
+
     // ==================== AIO 消息视图 Hook（已撤回提示） ====================
 
     private var aioViewHookDone = false
@@ -1118,7 +1272,8 @@ class PreventRecall : BaseSwitchHookItem() {
         val msgSeq = msgSeqLong.toInt()
 
         val lookupKey = "${peerUin}_$msgSeq"
-        val matched = recallMetaMap[lookupKey] != null
+        val recallMeta = recallMetaMap[lookupKey]
+        val matched = recallMeta != null
 
         if (matched && !isRecallableMessage(rootView, msgRecord, existing)) {
             return
@@ -1130,11 +1285,27 @@ class PreventRecall : BaseSwitchHookItem() {
             return
         }
 
-        // 防止重复添加（tag 查找 O(1)，不再遍历子树）
-        if (existing != null && existing.parent === rootView) return
+        // 撤回人就是消息发送者时直接显示自己，不依赖全局账号缓存
+        if (recallMeta != null) {
+            if (isSenderRecall(recallMeta, msgRecord)) {
+                recallOperatorNames[lookupKey] = NAME_SELF
+            } else {
+                val currentName = recallOperatorNames[lookupKey]
+                if (currentName != NAME_SELF && currentName != NAME_SELF_RECALL_OTHER && isSelfOperator(recallMeta)) {
+                    recallOperatorNames[lookupKey] = NAME_SELF_RECALL_OTHER
+                }
+            }
+        }
+
+        // 防止重复添加（tag 查找 O(1)，不再遍历子树）；已有标签时同步文字（撤回者名称异步解析完成后会更新）
+        val promptText = buildRecallPromptText(lookupKey)
+        if (existing is TextView && existing.parent === rootView) {
+            if (existing.text?.toString() != promptText) existing.text = promptText
+            return
+        }
 
         // 添加「已撤回」提示标签
-        addRecallPromptView(rootView)
+        addRecallPromptView(rootView, promptText)
     }
 
     /**
@@ -1357,10 +1528,10 @@ class PreventRecall : BaseSwitchHookItem() {
     /**
      * 在消息根视图中添加「已撤回」提示标签
      */
-    private fun addRecallPromptView(rootView: ViewGroup) {
+    private fun addRecallPromptView(rootView: ViewGroup, promptText: String) {
         val context = rootView.context
         val textView = TextView(context).apply {
-            text = "消息已撤回"
+            text = promptText
             textSize = 12f
             setTextColor(0xFF12B7F5.toInt()) // QQ蓝
             gravity = Gravity.CENTER

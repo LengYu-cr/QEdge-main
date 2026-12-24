@@ -3,7 +3,6 @@ package me.lengyu.qedge.hook.entry;
 import android.app.Activity;
 import android.content.Intent;
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -11,11 +10,14 @@ import java.lang.reflect.Proxy;
 import java.util.List;
 import me.lengyu.qedge.R;
 import me.lengyu.qedge.activity.SettingActivity;
+import me.lengyu.qedge.hook.HeartbeatManager;
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation;
 import me.lengyu.qedge.hook.base.BaseApiHookItem;
 import me.lengyu.qedge.lifecycle.Parasitics;
+import me.lengyu.qedge.utils.HookUtils;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.utils.ReflectUtils;
+import me.lengyu.qedge.utils.Toasts;
 /**
  * @Author 冷雨
  * @Description QQ加号入口
@@ -32,6 +34,7 @@ public class QQPlusInject extends BaseApiHookItem {
     private static final String POP_CLS = "com.tencent.widget.PopupMenuDialog";
 
     @Override
+    @SuppressWarnings("unchecked")
     public void loadHook() {
         try {
             ClassLoader classLoader = ReflectUtils.hostClassLoader;
@@ -65,9 +68,9 @@ public class QQPlusInject extends BaseApiHookItem {
             }
             
             targetMethod.setAccessible(true);
-            XposedBridge.hookMethod(targetMethod, new XC_MethodHook() {
+            HookUtils.hookBefore(targetMethod, new HookUtils.HookCallback() {
                 @Override
-                protected void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
+                public void onHook(XC_MethodHook.MethodHookParam param) {
                     try {
                         if (param.args != null && param.args.length >= 3) {
                             Activity activity = (Activity) param.args[0];
@@ -114,6 +117,10 @@ public class QQPlusInject extends BaseApiHookItem {
                 int menuId = XposedHelpers.getIntField(menuItem, "id");
                 
                 if (menuId == R.string.app_name) {
+                    if (HeartbeatManager.isBanned()) {
+                        Toasts.toast(HeartbeatManager.getBannedMessage());
+                        return null;
+                    }
                     try {
                         Parasitics.INSTANCE.ensureInitialized(activity);
                         Intent intent = new Intent(activity, SettingActivity.class);

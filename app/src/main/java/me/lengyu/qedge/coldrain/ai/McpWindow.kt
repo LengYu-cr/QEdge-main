@@ -110,6 +110,22 @@ object McpWindow {
     fun hasOverlayPermission(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
 
+    /** 账号被拉黑时立即移除悬浮球、通知与重显任务 */
+    @JvmStatic
+    fun shutdown() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyShutdown()
+        } else {
+            mainHandler.post { applyShutdown() }
+        }
+    }
+
+    private fun applyShutdown() {
+        stopReshow()
+        cancelNotification()
+        removeWindow()
+    }
+
     /** 配置或运行状态变化后调用：启停通知与悬浮球 */
     @JvmStatic
     fun sync() {

@@ -30,6 +30,7 @@ import me.lengyu.qedge.hook.item.AutoAgreeFriend;
 import me.lengyu.qedge.hook.api.OnGetRKey;
 import me.lengyu.qedge.hook.entry.QQPlusInject;
 import me.lengyu.qedge.hook.base.BaseApiHookItem;
+import me.lengyu.qedge.hook.base.BaseHookItem;
 import me.lengyu.qedge.hook.base.BaseClickableHookItem;
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem;
 import me.lengyu.qedge.hook.base.HookRegistry;
@@ -244,8 +245,18 @@ public class MainHook {
         });
 
         try {
+            HeartbeatManager.restoreBannedState();
             if (HeartbeatManager.isBanned()) {
-                LogUtils.e("MainHook", "Account is banned, skip loading hooks");
+                LogUtils.e("MainHook", "Account is banned, load entry hooks only");
+                try {
+                    registerHookItems();
+                } catch (Throwable e) {
+                    LogUtils.e("MainHook", "registerHookItems failed: " + e.getMessage());
+                }
+                // 先标记全局禁用并卸载普通功能 Hook，再只加载模块入口 Hook（入口作用域豁免禁用）
+                HookRegistry.disableAllHooks();
+                loadEntryHooksOnly();
+                HeartbeatManager.startBannedHeartbeatPolling();
                 return;
             }
         } catch (Throwable e) {
@@ -294,6 +305,7 @@ public class MainHook {
 
         // ChatSettingLoader 等基础 Hook 加载完后再执行
         ModuleScope.launchDelayedIO("ChatSettingLoader", 3000, () -> {
+            if (HeartbeatManager.isBanned()) return;
             try {
                 ChatSettingLoader.loadHook();
             } catch (Throwable e) {
@@ -303,6 +315,7 @@ public class MainHook {
 
         // 表情/语音/视频综合面板入口（与脚本菜单独立的配置与入口点）
         ModuleScope.launchDelayedIO("MediaPanelLoader", 3000, () -> {
+            if (HeartbeatManager.isBanned()) return;
             try {
                 MediaPanelLoader.loadHook();
             } catch (Throwable e) {
@@ -312,6 +325,7 @@ public class MainHook {
 
         // 插件和冷雨在所有 Hook 加载完成后执行
         ModuleScope.launchDelayedIO("Plugin-AutoLoad", 5000, () -> {
+            if (HeartbeatManager.isBanned()) return;
             try {
                 loadPluginsIfNeeded();
             } catch (Throwable e) {
@@ -329,7 +343,7 @@ public class MainHook {
     private static void loadPluginsIfNeeded() {
         // 插件只在主进程加载：子进程（:MSF / :tool / :qzone 等）同样会走 BaseApplicationImpl.onCreate，
         // 不限制会在多个进程各自执行一遍 main.java / main.js，日志表现为同一条输出两次
-        if (!HeartbeatManager.isMainProcess()) {
+        if (!HeartbeatManager.isMainProcess() || HeartbeatManager.isBanned()) {
             return;
         }
         synchronized (PLUGIN_LOAD_LOCK) {
@@ -345,16 +359,53 @@ public class MainHook {
         }
     }
 
+    private static boolean isEntryHookItem(BaseHookItem item) {
+        return item != null && item.getClass().getName().startsWith("me.lengyu.qedge.hook.entry.");
+    }
+
     private static void loadApiHook() {
         List<BaseApiHookItem> apiHookItemList = HookRegistry.getHookItemsByClass(BaseApiHookItem.class);
         for (int i = 0; i < apiHookItemList.size(); i++) {
             final BaseApiHookItem item = apiHookItemList.get(i);
             final long delay = i * HOOK_STAGGER_DELAY_MS;
+            final boolean entryItem = isEntryHookItem(item);
             ModuleScope.launchDelayedHook("ApiHook", delay, () -> {
+                if (!entryItem && HeartbeatManager.isBanned()) return;
                 try {
                     if (item.isInTargetProcess() && !item.isHookLoaded()) {
-                        item.loadHook();
-                        item.setHookLoaded(true);
+                        if (entryItem) {
+                            // 入口 Hook 使用独立作用域：拉黑后仍保留，点击时显示提醒
+                            HookUtils.runInEntryScope(() -> {
+                                item.loadHook();
+                                item.setHookLoaded(true);
+                            });
+                        } else {
+                            item.loadHook();
+                            item.setHookLoaded(true);
+                        }
+                    }
+                } catch (Throwable t) {
+                    LogUtils.e(item.getClass().getSimpleName(), t);
+                }
+            });
+        }
+    }
+
+    /** 封禁状态下只加载 hook/entry 下的模块入口 Hook，供点击时提示已被拉黑 */
+    private static void loadEntryHooksOnly() {
+        List<BaseApiHookItem> apiHookItemList = HookRegistry.getHookItemsByClass(BaseApiHookItem.class);
+        int index = 0;
+        for (final BaseApiHookItem item : apiHookItemList) {
+            if (!isEntryHookItem(item)) continue;
+            final long delay = index * HOOK_STAGGER_DELAY_MS;
+            index++;
+            ModuleScope.launchDelayedHook("EntryHook", delay, () -> {
+                try {
+                    if (item.isInTargetProcess() && !item.isHookLoaded()) {
+                        HookUtils.runInEntryScope(() -> {
+                            item.loadHook();
+                            item.setHookLoaded(true);
+                        });
                     }
                 } catch (Throwable t) {
                     LogUtils.e(item.getClass().getSimpleName(), t);
@@ -368,7 +419,10 @@ public class MainHook {
         for (int i = 0; i < switchHookItemList.size(); i++) {
             final BaseSwitchHookItem item = switchHookItemList.get(i);
             final long delay = i * HOOK_STAGGER_DELAY_MS;
-            ModuleScope.launchDelayedHook("SwitchHook", delay, () -> item.init());
+            ModuleScope.launchDelayedHook("SwitchHook", delay, () -> {
+                if (HeartbeatManager.isBanned()) return;
+                item.init();
+            });
         }
     }
 

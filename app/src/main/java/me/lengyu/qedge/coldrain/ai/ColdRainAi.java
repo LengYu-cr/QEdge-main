@@ -391,7 +391,7 @@ public class ColdRainAi {
     private final Object historyLock = new Object();
     private boolean historyLoaded = false;
     private boolean summariesLoaded = false;
-    private boolean initialized = false;
+    private volatile boolean initialized = false;
 
     private PluginMethod api;
     private FunctionCalling functionCalling;
@@ -423,6 +423,7 @@ public class ColdRainAi {
 
     public void init(Context context) {
         if (initialized) return;
+        if (me.lengyu.qedge.hook.HeartbeatManager.isBanned()) return;
         initialized = true;
         try {
             File aiDir = new File(QQCurrentEnv.getLocalPath()
@@ -463,6 +464,33 @@ public class ColdRainAi {
 
     public boolean isEnabled() {
         return ColdRainCore.getInstance().getConfigBoolean(CFG_ENABLED, false);
+    }
+
+    /** 账号被拉黑时立即停止 AI 消息处理、后台线程、MCP 服务与悬浮球 */
+    public void shutdown() {
+        initialized = false;
+        try {
+            McpServer.getInstance().stop();
+        } catch (Throwable ignored) {
+        }
+        try {
+            McpWindow.shutdown();
+        } catch (Throwable ignored) {
+        }
+        try {
+            for (ExecutorService pool : chatPools) {
+                if (pool != null) pool.shutdownNow();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            imagePool.shutdownNow();
+        } catch (Throwable ignored) {
+        }
+        try {
+            summaryPool.shutdownNow();
+        } catch (Throwable ignored) {
+        }
     }
 
     // ---------------------------------------------------------------- 正向 MCP

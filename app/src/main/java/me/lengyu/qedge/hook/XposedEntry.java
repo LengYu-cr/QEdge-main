@@ -422,8 +422,11 @@ public class XposedEntry implements IXposedHookLoadPackage, IXposedHookZygoteIni
         try {
             HostInfo hostInfo = HostInfo.INSTANCE;
             HostInfo.init(hostContext);
+            HeartbeatManager.restoreBannedState();
             Parasitics.initForStubActivity(hostContext);
-            DeleteFriendNotify.INSTANCE.hookLaunchEntry(ReflectUtils.hostClassLoader);
+            if (!HeartbeatManager.isBanned()) {
+                DeleteFriendNotify.INSTANCE.hookLaunchEntry(ReflectUtils.hostClassLoader);
+            }
 
             boolean cacheValid = DexKitCache.initCache();
             // 必须先注册 Hook 项：DexKitCache.expectedKeys() 从 HookRegistry 收集任务，

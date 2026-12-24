@@ -6,6 +6,7 @@ import android.content.Intent
 import android.view.View
 import me.lengyu.qedge.R
 import me.lengyu.qedge.activity.SettingActivity
+import me.lengyu.qedge.hook.HeartbeatManager
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseApiHookItem
 import me.lengyu.qedge.hook.base.Listener
@@ -14,6 +15,7 @@ import me.lengyu.qedge.utils.hook.*
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ReflectUtils
+import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.utils.dexkit.DexKitTask
 import org.luckypray.dexkit.query.FindClass
 import org.luckypray.dexkit.query.base.BaseFinder
@@ -189,6 +191,10 @@ object TimSettingMeEntry : BaseApiHookItem<Listener>(), DexKitTask {
     }
 
     private fun launch(context: Context?) {
+        if (HeartbeatManager.isBanned()) {
+            Toasts.toast(HeartbeatManager.getBannedMessage())
+            return
+        }
         val activity = context as? Activity ?: HostInfo.getContext() as? Activity ?: return
         runCatching {
             Parasitics.ensureInitialized(activity)

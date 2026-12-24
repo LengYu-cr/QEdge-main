@@ -59,12 +59,11 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.tencent.qqnt.aio.activity.AIODelegate
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
 import me.lengyu.qedge.activity.SettingActivity
 import me.lengyu.qedge.coldrain.ColdRainCore
 import me.lengyu.qedge.coldrain.features.MusicMenuFeature
 import me.lengyu.qedge.common.ModuleScope
+import me.lengyu.qedge.hook.HeartbeatManager
 import me.lengyu.qedge.lifecycle.Parasitics
 import me.lengyu.qedge.plugin.PluginManager
 import me.lengyu.qedge.plugin.bean.PluginInfo
@@ -73,6 +72,7 @@ import me.lengyu.qedge.ui.core.compatibility.QEdgeBottomDialog
 import me.lengyu.qedge.ui.core.theme.AccentGreen
 import me.lengyu.qedge.ui.core.theme.Dimens
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
+import me.lengyu.qedge.utils.HookUtils
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
@@ -115,61 +115,53 @@ object ChatSettingLoader {
         hooked = true
 
         try {
-            XposedBridge.hookAllMethods(
+            HookUtils.hookAllMethods(
                 android.widget.ImageView::class.java,
-                "onAttachedToWindow",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        try {
-                            // 根据配置选择入口匹配点，避免与其他模块冲突
-                            val entryMode = ModuleConfig.getString("chat_setting_entry", "more_features")
-                            val targetText = ENTRY_OPTIONS[entryMode] ?: "更多功能"
+                "onAttachedToWindow"
+            ) { param ->
+                try {
+                    // 根据配置选择入口匹配点，避免与其他模块冲突
+                    val entryMode = ModuleConfig.getString("chat_setting_entry", "more_features")
+                    val targetText = ENTRY_OPTIONS[entryMode] ?: "更多功能"
 
-                            val view = param.thisObject as android.widget.ImageView
-                            val desc = view.contentDescription
-                            if (desc != null && desc.toString().contains(targetText)) {
-                                view.post {
-                                    try {
-                                        view.setOnLongClickListener {
-                                            showMenuDialog(view)
-                                            true
-                                        }
-                                            } catch (e: Throwable) {
-                                        LogUtils.e("ChatSettingLoader", "setOnLongClickListener failed: " + e.message)
-                                    }
+                    val view = param.thisObject as android.widget.ImageView
+                    val desc = view.contentDescription
+                    if (desc != null && desc.toString().contains(targetText)) {
+                        view.post {
+                            try {
+                                view.setOnLongClickListener {
+                                    if (HeartbeatManager.isBanned()) return@setOnLongClickListener false
+                                    showMenuDialog(view)
+                                    true
                                 }
+                            } catch (e: Throwable) {
+                                LogUtils.e("ChatSettingLoader", "setOnLongClickListener failed: " + e.message)
                             }
-                                } catch (e: Throwable) {
-                            LogUtils.e("ChatSettingLoader", "afterHookedMethod failed: " + e.message)
                         }
                     }
+                } catch (e: Throwable) {
+                    LogUtils.e("ChatSettingLoader", "afterHookedMethod failed: " + e.message)
                 }
-            )
+            }
 
-            XposedBridge.hookAllMethods(
+            HookUtils.hookAllMethods(
                 AIODelegate::class.java,
-                "show",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        try {
-                            aioDelegate = param.thisObject as AIODelegate
-                            notifyChatInterface()
-                        } catch (e: Throwable) {
-                            LogUtils.e("ChatSettingLoader", "hook AIODelegate.show failed: " + e.message)
-                        }
-                    }
+                "show"
+            ) { param ->
+                try {
+                    aioDelegate = param.thisObject as AIODelegate
+                    notifyChatInterface()
+                } catch (e: Throwable) {
+                    LogUtils.e("ChatSettingLoader", "hook AIODelegate.show failed: " + e.message)
                 }
-            )
+            }
 
-            XposedBridge.hookAllMethods(
+            HookUtils.hookAllMethods(
                 AIODelegate::class.java,
-                "hide",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        aioDelegate = null
-                    }
-                }
-            )
+                "hide"
+            ) { _ ->
+                aioDelegate = null
+            }
 
         } catch (e: Throwable) {
             LogUtils.e("ChatSettingLoader", "loadHook failed: " + e.message)
@@ -177,6 +169,7 @@ object ChatSettingLoader {
     }
 
     private fun notifyChatInterface() {
+        if (HeartbeatManager.isBanned()) return
         try {
             val contact = currentContact
             if (contact.peerUin.isEmpty()) return
@@ -237,6 +230,7 @@ object ChatSettingLoader {
     }
 
     private fun showMenuDialog(view: View) {
+        if (HeartbeatManager.isBanned()) return
         // 优先使用真实 Activity Context，避免 view.context 是 ContextThemeWrapper 或已销毁的 Activity
         // （"显示完闪退"最常见根因：BadTokenException 在动画结束后 relayout 时被 WindowManager 抛出）
         val hostActivity = QQCurrentEnv.getActivity()
@@ -431,16 +425,20 @@ object ChatSettingLoader {
         dismiss()
         Thread {
             var error: Throwable? = null
+            var started = false
             try {
                 PluginManager.stopPlugin(plugin)
-                PluginManager.startPlugin(plugin)
+                // startPlugin 内部会吞掉加载异常并返回 false，必须看返回值，不能只看有没有抛异常
+                started = PluginManager.startPlugin(plugin)
             } catch (e: Throwable) {
                 error = e
             }
-            if (error == null) {
+            if (error != null) {
+                Toasts.toast("重载失败: ${error.message}")
+            } else if (started) {
                 Toasts.toast("${plugin.name} 重载成功")
             } else {
-                Toasts.toast("重载失败: ${error.message}")
+                Toasts.toast("${plugin.name} 重载失败，请查看日志")
             }
         }.start()
     }

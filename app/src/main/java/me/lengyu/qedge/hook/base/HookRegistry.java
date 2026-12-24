@@ -29,13 +29,15 @@ public class HookRegistry {
     }
 
     /**
-     * 全局禁用所有已注册的 Hook 项（如账号被拉黑时）
+     * 全局禁用所有已注册的 Hook 项（如账号被拉黑时）：
+     * 标记禁用并真正卸载已安装的 Hook，避免已挂载的 Hook 继续执行。
      */
     public static synchronized void disableAllHooks() {
         allDisabled = true;
         for (BaseHookItem item : hookItems) {
             item.setEnable(false);
         }
+        me.lengyu.qedge.utils.HookUtils.unhookAll();
     }
 
     public static boolean isAllDisabled() {

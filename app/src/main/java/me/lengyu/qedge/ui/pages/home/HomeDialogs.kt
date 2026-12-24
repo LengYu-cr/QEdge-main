@@ -3451,6 +3451,7 @@ private fun decodePreviewBitmap(
  * Movie 只认 GIF 不认 APNG，APNG 改用 ImageDecoder（API 28+）按帧解码；
  * 逐帧延时优先按 100ms 近似（ImageDecoder 未暴露单帧时长）。
  */
+@Suppress("DEPRECATION")
 @android.annotation.TargetApi(28)
 private fun decodeApngFrames(file: java.io.File): Pair<List<android.graphics.Bitmap>, List<Int>> {
     if (android.os.Build.VERSION.SDK_INT >= 28) {
@@ -3517,6 +3518,7 @@ private fun decodeApngFrames(file: java.io.File): Pair<List<android.graphics.Bit
  * Movie 是唯一能带延时逐帧渲染 GIF 的系统 API（ImageDecoder 只能取第一帧），
  * 但预览只需要位图，不需要重编码，所以直接用 Movie 而不是 GifToApng。
  */
+@Suppress("DEPRECATION")
 private fun decodeGifFrames(file: java.io.File): Pair<List<android.graphics.Bitmap>, List<Int>> {
     val bytes = file.readBytes()
     val movie = android.graphics.Movie.decodeByteArray(bytes, 0, bytes.size)
@@ -3527,7 +3529,7 @@ private fun decodeGifFrames(file: java.io.File): Pair<List<android.graphics.Bitm
     val duration = movie.duration()
     val delays = readGifDelays(bytes)
     val frameCount = delays.size.takeIf { it > 0 }
-        ?: ((duration / 100).toInt().coerceAtLeast(1))
+        ?: ((duration / 100).coerceAtLeast(1))
     // 头像是 220dp，预览也不超过 480px，超大的 GIF 先缩小，减少内存
     val scale = minOf(1f, 480f / maxOf(w, h))
     val outW = (w * scale).toInt().coerceAtLeast(1)

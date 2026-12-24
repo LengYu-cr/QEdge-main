@@ -103,11 +103,20 @@ public class CookieTool {
     }
 
     public static String getFriendRKey() {
-        return me.lengyu.qedge.hook.api.OnGetRKey.friendRkey;
+        String rkey = me.lengyu.qedge.hook.api.OnGetRKey.friendRkey;
+        if (rkey == null || rkey.isEmpty()) {
+            // 被动监听没抓到 rkey 时主动发一次请求，结果由 OnGetRKey 回填
+            me.lengyu.qedge.hook.api.OnGetRKey.requestRKey();
+        }
+        return rkey;
     }
 
     public static String getGroupRKey() {
-        return me.lengyu.qedge.hook.api.OnGetRKey.groupRkey;
+        String rkey = me.lengyu.qedge.hook.api.OnGetRKey.groupRkey;
+        if (rkey == null || rkey.isEmpty()) {
+            me.lengyu.qedge.hook.api.OnGetRKey.requestRKey();
+        }
+        return rkey;
     }
 
     public static String getGTK(String url) {

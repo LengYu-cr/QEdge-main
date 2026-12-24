@@ -95,6 +95,14 @@ public class HourlyChimeFeature implements ColdRainFeature {
         }, 1000, 60000);
     }
 
+    public static synchronized void stopTimer() {
+        if (timer != null) {
+            timer.cancel();
+            timer = null;
+        }
+        timerStarted = false;
+    }
+
     private static void checkAndSendAll(ColdRainCore core) {
         if (!core.isFeatureEnabled("feature_hourly")) return;
         for (String key : core.getAllConfigKeys()) {

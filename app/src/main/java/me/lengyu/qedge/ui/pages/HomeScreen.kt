@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -59,9 +60,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -125,7 +131,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material3.CircularProgressIndicator
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.PickVisualMediaRequest
@@ -134,6 +142,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.URL
+import kotlin.math.hypot
+import kotlin.math.max
 
 import me.lengyu.qedge.ui.pages.home.CollapsibleContent
 import me.lengyu.qedge.ui.pages.home.HomePage
@@ -148,7 +158,7 @@ import me.lengyu.qedge.ui.pages.home.OnlinePluginItem
 import me.lengyu.qedge.ui.services.OnlinePluginListHelper
 import me.lengyu.qedge.ui.services.OnlinePluginSort
 import me.lengyu.qedge.ui.pages.home.HomeAdBanner
-import me.lengyu.qedge.ui.pages.home.SponsorCard
+import me.lengyu.qedge.ui.pages.home.ProjectsFullScreenPage
 import me.lengyu.qedge.ui.pages.home.UpdateLogCard
 import me.lengyu.qedge.ui.pages.home.UserInfoCard
 import me.lengyu.qedge.ui.widget.glass.GlassBackdropHost
@@ -438,9 +448,13 @@ fun HomeScreen(
     var mediaPanelEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(MediaPanelLoader.KEY_ENABLED, false)) }
     var mediaPanelEntry by remember { mutableStateOf(ModuleConfig.getString(MediaPanelLoader.KEY_ENTRY, "album")) }
 
-    // 顶栏下推面板：0=无 1=用户信息 2=更新日志 3=赞助（互斥，点同一按钮收起）
+    // 顶栏下推面板：0=无 1=用户信息 2=更新日志（互斥，点同一按钮收起）
     val currentUin = remember { ModuleConfig.getString("heartbeat_current_uin", "") }
     var expandedPanel by remember { mutableIntStateOf(0) }
+    // 赞助按钮：打开全屏「开源项目 / 致谢」页
+    var showProjectsPage by remember { mutableStateOf(false) }
+    // 圆形揭示动画的圆心：赞助按钮中心在根布局中的位置
+    var sponsorBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var avatarBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     // 背景图同步解码 + 缓存：首帧直接出图，不再“先主题底色、后背景图”闪一下
     val bgImageBitmap = remember(bgImageEnabled, bgImageUri, bgImageVersion) {
@@ -449,6 +463,10 @@ fun HomeScreen(
         } else {
             null
         }
+    }
+    // 开源项目全屏页会盖住整个首页，展示期间隐藏液态玻璃导航条，返回后恢复
+    LaunchedEffect(showProjectsPage) {
+        GlassBackdropHost.get()?.setVisible(!showProjectsPage)
     }
     LaunchedEffect(currentUin) {
         if (currentUin.isNotEmpty()) {
@@ -659,7 +677,11 @@ fun HomeScreen(
                 avatarBitmap = avatarBitmap,
                 onAvatarClick = { expandedPanel = if (expandedPanel == 1) 0 else 1 },
                 showSponsorButton = true,
-                onSponsorClick = { expandedPanel = if (expandedPanel == 3) 0 else 3 },
+                onSponsorClick = {
+                    expandedPanel = 0
+                    showProjectsPage = true
+                },
+                onSponsorBounds = { sponsorBounds = it },
                 showSearchButton = selectedTab == 0,
                 searchActive = homeSearchActive,
                 onSearchClick = {
@@ -689,10 +711,6 @@ fun HomeScreen(
                     UpdateLogCard()
                     HomeAdBanner()
                 }
-            }
-
-            TopPanel(visible = expandedPanel == 3) {
-                SponsorCard()
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1367,6 +1385,25 @@ fun HomeScreen(
             )
         }
 
+        // 赞助页：以顶栏赞助按钮为圆心做圆形揭示，圆形一路推到屏幕边缘；返回时反向收缩回按钮
+        CircularReveal(
+            visible = showProjectsPage,
+            centerProvider = { sponsorBounds?.center },
+        ) {
+            ProjectsFullScreenPage(
+                backgroundBitmap = bgImageBitmap,
+                onBackClick = { showProjectsPage = false },
+                onOpenUrl = { url ->
+                    runCatching {
+                        localContext.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+            )
+        }
+
         // 弹窗区域单独用主题原始亮暗配色：不跟随自定义背景的强制暗色
         CompositionLocalProvider(LocalQEdgeColors provides dialogColors) {
         HomeCommentInputDialog(
@@ -1598,6 +1635,53 @@ fun HomeScreen(
         )
         }
         }
+    }
+}
+
+/**
+ * 圆形揭示过渡：以 [centerProvider] 返回的点为圆心，半径从 0 扩散到刚好覆盖全屏；
+ * 收起时半径反向收缩回 0。用于新页面从顶栏按钮处「画圆」推出的进/出场。
+ */
+@Composable
+private fun CircularReveal(
+    visible: Boolean,
+    centerProvider: () -> Offset?,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    // 收起动画必须走完才能从组合里移除，否则圆形还没收缩回去页面就整块消失了
+    var present by remember { mutableStateOf(false) }
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            present = true
+            progress.animateTo(1f, tween(durationMillis = 360))
+        } else {
+            progress.animateTo(0f, tween(durationMillis = 300))
+            present = false
+        }
+    }
+    if (!present) return
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithContent {
+                val center = centerProvider() ?: Offset(size.width, 0f)
+                // 半径取圆心到最远角的距离，进度到 1 时四个角都被盖住
+                val maxRadius = hypot(
+                    max(center.x, size.width - center.x),
+                    max(center.y, size.height - center.y)
+                )
+                val radius = maxRadius * progress.value
+                if (radius > 0f) {
+                    clipPath(Path().apply { addOval(Rect(center, radius)) }) {
+                        this@drawWithContent.drawContent()
+                    }
+                }
+            }
+    ) {
+        content()
     }
 }
 

@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -52,6 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -317,69 +320,114 @@ internal fun UserInfoRow(label: String, value: String) {
     }
 }
 
-@Composable
-internal fun SponsorCard() {
-    val colors = QEdgeTheme.colors
-    var bitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
+/** 赞赏码内存缓存：列表项滚出屏幕会被销毁重组，缓存后滚回来直接出图，不再重复请求 */
+private var sponsorQrCache: android.graphics.Bitmap? = null
 
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
+@Composable
+internal fun SponsorCard(modifier: Modifier = Modifier) {
+    val colors = QEdgeTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    var bitmap by remember { mutableStateOf(sponsorQrCache) }
+    var loadFailed by remember { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "sponsorChevron"
+    )
+
+    // 点开时才加载二维码；已缓存则直接显示，滚出屏幕再回来也不用重新请求
+    LaunchedEffect(expanded) {
+        if (!expanded || bitmap != null) return@LaunchedEffect
+        loadFailed = false
+        val decoded = withContext(Dispatchers.IO) {
             try {
                 val url = URL("https://cdn.yuafeng.cn/ly/wx.png")
                 val connection = url.openConnection()
                 connection.connectTimeout = 10000
                 connection.readTimeout = 10000
-                bitmap = BitmapFactory.decodeStream(connection.getInputStream())
+                BitmapFactory.decodeStream(connection.getInputStream())
             } catch (_: Throwable) {
-            } finally {
-                isLoading = false
+                null
             }
+        }
+        if (decoded != null) {
+            sponsorQrCache = decoded
+            bitmap = decoded
+        } else {
+            loadFailed = true
         }
     }
 
     QEdgeCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        glass = true
+        modifier = modifier.fillMaxWidth(),
+        glass = true,
+        cornerRadius = 16.dp,
+        animateContentSize = true,
+        onClick = { expanded = !expanded }
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            Text(
-                "赞助作者",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textPrimary
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                "感谢你的支持！",
-                fontSize = 13.sp,
-                color = colors.textSecondary
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(48.dp),
-                    color = AccentBlue
-                )
-            } else if (bitmap != null) {
-                Image(
-                    bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = "微信赞赏码",
+            // 标题与副标题的排版对齐上方赞助商行：展开时它们留在原位，卡片向下拉伸
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "请作者喝奶茶",
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        "QEdge为公益项目，您的支持就是我的动力！",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+                Spacer(modifier = Modifier.size(12.dp))
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = if (expanded) "收起赞赏码" else "展开赞赏码",
                     modifier = Modifier
-                        .fillMaxWidth(0.7f)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(18.dp)
+                        .rotate(chevronRotation),
+                    tint = colors.textSecondary.copy(alpha = 0.6f)
                 )
-            } else {
-                Text(
-                    "加载失败",
-                    fontSize = 14.sp,
-                    color = colors.textSecondary
-                )
+            }
+            if (expanded) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val qr = bitmap
+                    if (qr != null) {
+                        Image(
+                            bitmap = qr.asImageBitmap(),
+                            contentDescription = "微信赞赏码",
+                            modifier = Modifier
+                                .fillMaxWidth(0.7f)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    } else if (loadFailed) {
+                        Text(
+                            "加载失败",
+                            fontSize = 14.sp,
+                            color = colors.textSecondary
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(40.dp),
+                            color = AccentBlue
+                        )
+                    }
+                }
             }
         }
     }

@@ -44,7 +44,7 @@ import me.lengyu.qedge.hook.HeartbeatManager
 import me.lengyu.qedge.ui.pages.PluginData
 import me.lengyu.qedge.ui.pages.HomeScreen
 import me.lengyu.qedge.ui.pages.FileManagerScreen
-import me.lengyu.qedge.ui.pages.openSystemFileExplorerForRestore
+import me.lengyu.qedge.ui.pages.buildRestoreZipPickerIntent
 import me.lengyu.qedge.ui.pages.friend.FriendManagerScreen
 import me.lengyu.qedge.ui.pages.coldrain.ColdRainScreen
 import me.lengyu.qedge.ui.pages.coldrain.ColdRainConfig
@@ -78,6 +78,12 @@ class SettingActivity : ComponentActivity() {
         runCatching { me.lengyu.qedge.lifecycle.Parasitics.installModuleResources(this) }
             .onFailure { me.lengyu.qedge.utils.LogUtils.e("SettingActivity", "installModuleResources failed: ${it.message}") }
         super.onCreate(savedInstanceState)
+        HeartbeatManager.restoreBannedState()
+        if (HeartbeatManager.isBanned()) {
+            Toasts.toast("您的账号已被拉黑，模块功能已禁用")
+            finish()
+            return
+        }
         @Suppress("DEPRECATION")
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
@@ -129,6 +135,14 @@ class SettingActivity : ComponentActivity() {
     private var waitingRestorePick = false
     /** 选完 zip 后置 true，Compose 侧观察到后切到内置文件管理器弹恢复确认 */
     private val restoreRequested = androidx.compose.runtime.mutableStateOf(false)
+    private val restoreZipLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        waitingRestorePick = false
+        if (result.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        handleRestoreZipUri(uri)
+    }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -144,11 +158,7 @@ class SettingActivity : ComponentActivity() {
         }
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != me.lengyu.qedge.ui.pages.REQUEST_RESTORE_ZIP) return
-        waitingRestorePick = false
-        val uri = data?.data ?: return
+    private fun handleRestoreZipUri(uri: Uri) {
         Thread {
             try {
                 val zip = java.io.File(cacheDir, "qedge_restore.zip")
@@ -638,9 +648,12 @@ class SettingActivity : ComponentActivity() {
                                 )
                                 restorePickDir = docs
                                 waitingRestorePick = true
-                                if (!openSystemFileExplorerForRestore(this@SettingActivity, docs)) {
+                                try {
+                                    restoreZipLauncher.launch(buildRestoreZipPickerIntent())
+                                } catch (e: Exception) {
                                     waitingRestorePick = false
-                                    me.lengyu.qedge.utils.Toasts.toast("无法打开系统文件选择器")
+                                    LogUtils.e("SettingActivity", "open document picker failed: " + e.message)
+                                    Toasts.toast("无法打开系统文件选择器")
                                 }
                             },
                             onColdRainClick = {
@@ -667,6 +680,13 @@ class SettingActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (HeartbeatManager.isBanned()) {
+            if (!isFinishing) {
+                Toasts.toast("您的账号已被拉黑，模块功能已禁用")
+                finish()
+            }
+            return
+        }
         // 从「显示在其他应用上层」授权页返回后重新同步，授权一开悬浮球立刻出现
         Thread {
             try {

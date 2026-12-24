@@ -52,6 +52,8 @@ import me.lengyu.qedge.utils.qq.QQCurrentEnv;
 import me.lengyu.qedge.utils.HostInfo;
 import me.lengyu.qedge.plugin.bean.JointGroup;
 import me.lengyu.qedge.plugin.bean.BlackUser;
+import me.lengyu.qedge.plugin.bean.MsgData;
+import com.tencent.qqnt.kernel.nativeinterface.MsgRecord;
 import me.lengyu.qedge.utils.proto.PacketHelper;
 import me.lengyu.qedge.utils.proto.packetListener;
 import me.lengyu.qedge.utils.ReflectUtils;
@@ -727,6 +729,202 @@ public class ExtraTool {
         } catch (Exception e) {
             Toasts.toast("群打卡失败(报错)");
             LogUtils.e("ExtraTool", "群打卡失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 撤回群消息
+     * 请求：{"1":1,"2":群号,"3":{"1":消息seq,"2":0,"3":0},"4":{"1":0}}
+     * 返回：{"2":"Success","3":群号,"5":1,"6":{"1":0},"7":{"1":2,"2":"..."}}
+     */
+    public static void recallGroupMsg(String qun, long msgSeq) {
+        try {
+            JSONObject packet = new JSONObject();
+            packet.put("1", 1);
+            packet.put("2", Long.parseLong(qun));
+
+            JSONObject inner3 = new JSONObject();
+            inner3.put("1", msgSeq);
+            inner3.put("2", 0);
+            inner3.put("3", 0);
+            packet.put("3", inner3);
+
+            JSONObject inner4 = new JSONObject();
+            inner4.put("1", 0);
+            packet.put("4", inner4);
+
+            PacketHelper.sendPacket("trpc.msg.msg_svc.MsgService.SsoGroupRecallMsg", packet, new packetListener() {
+                @Override
+                public void onResult(boolean success, JSONObject json) {
+                    if (!success || json == null || !"Success".equals(json.optString("2"))) {
+                        Toasts.toast("撤回群消息失败");
+                        LogUtils.e("ExtraTool", "撤回群消息失败: " + json);
+                    }
+                }
+            });
+        } catch (Exception e) {
+            Toasts.toast("撤回群消息失败(报错)");
+            LogUtils.e("ExtraTool", "撤回群消息失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 撤回好友消息（C2C）
+     * 请求：{"1":1,"3":peerUid,"4":{"1":clientSeq,"2":msgRandom,"3":(1<<56)+msgRandom,"4":msgTime,"5":0,"6":msgSeq},"5":{"1":0,"2":0},"6":0}
+     * 返回：{"3":1,"5":{"3":{...}},"6":{"1":2,"2":"..."}}
+     */
+    public static void recallC2CMsg(String peerUid, long clientSeq, long msgRandom, long msgTime, long msgSeq) {
+        try {
+            JSONObject packet = new JSONObject();
+            packet.put("1", 1);
+            packet.put("3", peerUid);
+
+            JSONObject inner4 = new JSONObject();
+            inner4.put("1", clientSeq);
+            inner4.put("2", msgRandom);
+            inner4.put("3", (1L << 56) + msgRandom);
+            inner4.put("4", msgTime);
+            inner4.put("5", 0);
+            inner4.put("6", msgSeq);
+            packet.put("4", inner4);
+
+            JSONObject inner5 = new JSONObject();
+            inner5.put("1", 0);
+            inner5.put("2", 0);
+            packet.put("5", inner5);
+            packet.put("6", 0);
+
+            PacketHelper.sendPacket("trpc.msg.msg_svc.MsgService.SsoC2CRecallMsg", packet, new packetListener() {
+                @Override
+                public void onResult(boolean success, JSONObject json) {
+                    LogUtils.i("ExtraTool", "撤回好友消息返回: " + json);
+                    if (!success || json == null) {
+                        Toasts.toast("撤回消息失败");
+                        return;
+                    }
+                    // 好友撤回失败时服务端可能仍返回数据：1=错误码，2=错误信息，5 里也可能带 1/2 错误码与信息；
+                    // 成功响应没有这些错误字段（只有 3、5.3、6）
+                    JSONObject inner5 = json.optJSONObject("5");
+                    int subCode = inner5 != null ? inner5.optInt("1", 0) : 0;
+                    boolean failed = json.optInt("1", 0) != 0
+                            || !json.optString("2", "").isEmpty()
+                            || subCode != 0;
+                    if (failed) {
+                        Toasts.toast("撤回消息失败");
+                    }
+                }
+            });
+        } catch (Exception e) {
+            Toasts.toast("撤回消息失败(报错)");
+            LogUtils.e("ExtraTool", "撤回好友消息失败: " + e.getMessage());
+        }
+    }
+
+    /** 撤回消息（对象版）：传 MsgData 或 MsgRecord 即可，按 chatType 自动区分好友（1）和群（2） */
+    public static void recallMsg(Object msg) {
+        try {
+            int chatType;
+            if (msg instanceof MsgData) {
+                chatType = ((MsgData) msg).type;
+            } else if (msg instanceof MsgRecord) {
+                chatType = ((MsgRecord) msg).chatType;
+            } else {
+                Toasts.toast("撤回消息失败：不支持的消息类型");
+                return;
+            }
+
+            if (chatType == 1) {
+                recallC2CMsg(msg);
+                return;
+            }
+            if (chatType == 2) {
+                String peerUin;
+                long msgSeq;
+                if (msg instanceof MsgData) {
+                    MsgData msgData = (MsgData) msg;
+                    peerUin = msgData.peerUin;
+                    msgSeq = msgData.msgSeq;
+                } else {
+                    MsgRecord record = (MsgRecord) msg;
+                    peerUin = String.valueOf(record.peerUin);
+                    msgSeq = record.msgSeq;
+                }
+                if (peerUin == null || peerUin.isEmpty() || "0".equals(peerUin) || msgSeq <= 0) {
+                    Toasts.toast("撤回消息失败：消息信息不完整");
+                    return;
+                }
+                recallGroupMsg(peerUin, msgSeq);
+                return;
+            }
+            Toasts.toast("撤回消息失败：仅支持好友/群消息");
+        } catch (Exception e) {
+            Toasts.toast("撤回消息失败(报错)");
+            LogUtils.e("ExtraTool", "撤回消息失败: " + e.getMessage());
+        }
+    }
+
+    /** 撤回好友消息（对象版）：传 MsgData 或 MsgRecord，自动取 peerUid 等字段 */
+    public static void recallC2CMsg(Object msg) {
+        try {
+            String peerUid;
+            long clientSeq;
+            long msgRandom;
+            long msgTime;
+            long msgSeq;
+            if (msg instanceof MsgData) {
+                MsgData msgData = (MsgData) msg;
+                peerUid = msgData.peerUid;
+                clientSeq = msgData.data != null ? msgData.data.clientSeq : 0;
+                msgRandom = msgData.msgRandom;
+                msgTime = msgData.time;
+                msgSeq = msgData.msgSeq;
+            } else if (msg instanceof MsgRecord) {
+                MsgRecord record = (MsgRecord) msg;
+                peerUid = record.peerUid != null ? record.peerUid : "";
+                clientSeq = record.clientSeq;
+                msgRandom = record.msgRandom;
+                msgTime = record.msgTime;
+                msgSeq = record.msgSeq;
+            } else {
+                Toasts.toast("撤回消息失败：不支持的消息类型");
+                return;
+            }
+            if (peerUid == null || peerUid.isEmpty() || msgSeq <= 0) {
+                Toasts.toast("撤回消息失败：消息信息不完整");
+                return;
+            }
+            recallC2CMsg(peerUid, clientSeq, msgRandom, msgTime, msgSeq);
+        } catch (Exception e) {
+            Toasts.toast("撤回消息失败(报错)");
+            LogUtils.e("ExtraTool", "撤回好友消息失败: " + e.getMessage());
+        }
+    }
+
+    /** 撤回群消息（对象版）：传 MsgData 或 MsgRecord，自动取群号与消息 seq */
+    public static void recallGroupMsg(Object msg) {
+        try {
+            String peerUin;
+            long msgSeq;
+            if (msg instanceof MsgData) {
+                MsgData msgData = (MsgData) msg;
+                peerUin = msgData.peerUin;
+                msgSeq = msgData.msgSeq;
+            } else if (msg instanceof MsgRecord) {
+                MsgRecord record = (MsgRecord) msg;
+                peerUin = String.valueOf(record.peerUin);
+                msgSeq = record.msgSeq;
+            } else {
+                Toasts.toast("撤回消息失败：不支持的消息类型");
+                return;
+            }
+            if (peerUin == null || peerUin.isEmpty() || "0".equals(peerUin) || msgSeq <= 0) {
+                Toasts.toast("撤回消息失败：消息信息不完整");
+                return;
+            }
+            recallGroupMsg(peerUin, msgSeq);
+        } catch (Exception e) {
+            Toasts.toast("撤回消息失败(报错)");
+            LogUtils.e("ExtraTool", "撤回群消息失败: " + e.getMessage());
         }
     }
 

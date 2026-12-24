@@ -15,4 +15,8 @@ public class TroopInfo {
         return true;
     }
 
+    public long getBlockExpireTime() {
+        return 0L;
+    }
+
 }

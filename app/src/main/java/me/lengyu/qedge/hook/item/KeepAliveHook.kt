@@ -72,6 +72,20 @@ object KeepAliveHook : BaseSwitchHookItem() {
         ModuleConfig.putBoolean(SP_BALL, enabled)
     }
 
+    /** 账号被拉黑时立即停止保活通知与重显任务 */
+    @JvmStatic
+    fun stopAll() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stopAll() }
+            return
+        }
+        stopNotifReshow()
+        try {
+            notificationManager?.cancel(NOTIF_ID_BG)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun refresh() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { refresh() }

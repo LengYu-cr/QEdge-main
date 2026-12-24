@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.lengyu.qedge.hook.HeartbeatManager
 import me.lengyu.qedge.ui.components.dialogs.UpdateDialog
 import me.lengyu.qedge.ui.core.compatibility.QEdgeCenterDialog
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
@@ -54,6 +55,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HeartbeatManager.restoreBannedState()
+        if (HeartbeatManager.isBanned()) {
+            Toasts.toast("您的账号已被拉黑，模块功能已禁用")
+            finish()
+            return
+        }
         
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -73,6 +80,16 @@ class MainActivity : ComponentActivity() {
         }
 
         checkUpdate(showToast = false)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (HeartbeatManager.isBanned()) {
+            if (!isFinishing) {
+                Toasts.toast("您的账号已被拉黑，模块功能已禁用")
+                finish()
+            }
+        }
     }
 
     private fun checkUpdate(showToast: Boolean) {

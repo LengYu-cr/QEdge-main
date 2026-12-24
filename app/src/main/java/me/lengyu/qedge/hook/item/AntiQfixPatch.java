@@ -1,17 +1,11 @@
 package me.lengyu.qedge.hook.item;
 
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.List;
 
-import de.robv.android.xposed.XposedHelpers;
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation;
 import me.lengyu.qedge.hook.base.BaseApiHookItem;
-import me.lengyu.qedge.hook.base.Listener;
+import me.lengyu.qedge.utils.HookItemHelper;
 import me.lengyu.qedge.utils.LogUtils;
-import me.lengyu.qedge.utils.ModuleConfig;
-import me.lengyu.qedge.utils.ReflectUtils;
-import me.lengyu.qedge.utils.HookUtils;
 
 /**
  * @Author 冷雨
@@ -21,41 +15,23 @@ import me.lengyu.qedge.utils.HookUtils;
 public class AntiQfixPatch extends BaseApiHookItem {
     public static final AntiQfixPatch INSTANCE = new AntiQfixPatch();
     private static final String TAG = "AntiQfixPatch";
-
-    private static boolean isEnabled() {
-        return ModuleConfig.INSTANCE.getBoolean("anti_qfix_patch", false);
-    }
+    private static final String KEY_ENABLE = "anti_qfix_patch";
 
     @Override
     public void loadHook() {
         // 收集所有 getRedirector 重载(1参数、2参数)，全部禁用
-        List<Method> targetMethods = new ArrayList<>();
-        try {
-            Method[] methods = ReflectUtils.hostClassLoader.loadClass("com.tencent.mobileqq.qfix.redirect.PatchRedirectCenter").getDeclaredMethods();
-            for (Method method : methods) {
-                if (method.getName().equals("getRedirector")) {
-                    method.setAccessible(true);
-                    targetMethods.add(method);
-                }
+        Class<?> cls = HookItemHelper.loadHostClass("com.tencent.mobileqq.qfix.redirect.PatchRedirectCenter");
+        if (cls == null) return;
+
+        int count = 0;
+        for (Method method : cls.getDeclaredMethods()) {
+            if (method.getName().equals("getRedirector")) {
+                HookItemHelper.hookReturnConstant(this, KEY_ENABLE, method, null);
+                count++;
             }
-        } catch (Exception e) {
-            LogUtils.e(TAG, "loadHook: findMethod failed" + e.getMessage());
-            return;
         }
-
-        if (targetMethods.isEmpty()) {
+        if (count == 0) {
             LogUtils.e(TAG, "loadHook: 未找到 getRedirector 方法, hook failed");
-            return;
         }
-
-        for (Method targetMethod : targetMethods) {
-            HookUtils.hookBefore(targetMethod, param -> {
-                if (!isEnabled()) {
-                    return;
-                }
-                param.setResult(null);
-            });
-        }
-        // LogUtils.d(TAG, "loadHook: 已禁用 " + targetMethods.size() + " 个 getRedirector 方法");
     }
 }

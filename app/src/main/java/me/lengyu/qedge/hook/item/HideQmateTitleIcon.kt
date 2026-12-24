@@ -51,7 +51,7 @@ object HideQmateTitleIcon : BaseSwitchHookItem(), DexKitTask {
     /** 合养秋秋人入口从 QQ 9.3.30 开始才有，低版本不安装钩子。 */
     private const val MIN_MAJOR = 9
     private const val MIN_MINOR = 3
-    private const val MIN_PATCH = 70
+    private const val MIN_PATCH = 30
 
     private fun isEnabled() = ModuleConfig.getBoolean(KEY_ENABLE, false)
 

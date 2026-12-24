@@ -5,12 +5,14 @@ import android.content.Context
 import android.content.Intent
 import me.lengyu.qedge.R
 import me.lengyu.qedge.activity.SettingActivity
+import me.lengyu.qedge.hook.HeartbeatManager
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
 import me.lengyu.qedge.hook.base.BaseApiHookItem
 import me.lengyu.qedge.hook.base.Listener
 import me.lengyu.qedge.lifecycle.Parasitics
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
+import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.utils.dexkit.DexKitTask
 import me.lengyu.qedge.utils.hook.hookAfter
 import me.lengyu.qedge.utils.reflect.ClassUtils
@@ -267,17 +269,21 @@ object QQSettingInject : BaseApiHookItem<Listener>(), DexKitTask {
             arrayOf(function0Class)
         ) { _, method, _ ->
             if (method.name == "invoke") {
-                runCatching {
-                    val activity = context as Activity
-                    Parasitics.ensureInitialized(activity)
-                    Parasitics.injectModuleResources(activity.resources)
-                    val intent = Intent(activity, activityClass)
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    intent.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-                    activity.startActivity(intent)
-                }.onFailure {
-                    LogUtils.e("QQSettingInject", it)
+                if (HeartbeatManager.isBanned()) {
+                    Toasts.toast(HeartbeatManager.getBannedMessage())
+                } else {
+                    runCatching {
+                        val activity = context as Activity
+                        Parasitics.ensureInitialized(activity)
+                        Parasitics.injectModuleResources(activity.resources)
+                        val intent = Intent(activity, activityClass)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                        activity.startActivity(intent)
+                    }.onFailure {
+                        LogUtils.e("QQSettingInject", it)
+                    }
                 }
             }
             unitInstance
@@ -294,17 +300,21 @@ object QQSettingInject : BaseApiHookItem<Listener>(), DexKitTask {
             arrayOf(function1Class)
         ) { _, method, _ ->
             if (method.name == "invoke") {
-                runCatching {
-                    val activity = context as Activity
-                    Parasitics.ensureInitialized(activity)
-                    Parasitics.injectModuleResources(activity.resources)
-                    val intent = Intent(activity, activityClass)
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    intent.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-                    activity.startActivity(intent)
-                }.onFailure {
-                    LogUtils.e("QQSettingInject", it)
+                if (HeartbeatManager.isBanned()) {
+                    Toasts.toast(HeartbeatManager.getBannedMessage())
+                } else {
+                    runCatching {
+                        val activity = context as Activity
+                        Parasitics.ensureInitialized(activity)
+                        Parasitics.injectModuleResources(activity.resources)
+                        val intent = Intent(activity, activityClass)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                        activity.startActivity(intent)
+                    }.onFailure {
+                        LogUtils.e("QQSettingInject", it)
+                    }
                 }
             }
             unitInstance

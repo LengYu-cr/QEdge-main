@@ -4,10 +4,7 @@ import java.lang.reflect.Method;
 
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation;
 import me.lengyu.qedge.hook.base.BaseApiHookItem;
-import me.lengyu.qedge.utils.LogUtils;
-import me.lengyu.qedge.utils.ModuleConfig;
-import me.lengyu.qedge.utils.ReflectUtils;
-import me.lengyu.qedge.utils.HookUtils;
+import me.lengyu.qedge.utils.HookItemHelper;
 
 /**
  * @Author 冷雨
@@ -16,66 +13,26 @@ import me.lengyu.qedge.utils.HookUtils;
 @HookItemAnnotation(value = "拦截安全校验", category = "item")
 public class DisableSecCheck extends BaseApiHookItem {
     public static final DisableSecCheck INSTANCE = new DisableSecCheck();
-    private static final String TAG = "DisableSecCheck";
+    private static final String KEY_ENABLE = "disable_sec_check";
 
     private static final String TARGET_CLASS = "com.tencent.mobileqq.utils.SecUtil";
 
-    private static boolean isEnabled() {
-        return ModuleConfig.INSTANCE.getBoolean("disable_sec_check", false);
-    }
-
     @Override
     public void loadHook() {
-        try {
-            Class<?> cls = ReflectUtils.hostClassLoader.loadClass(TARGET_CLASS);
+        Class<?> cls = HookItemHelper.loadHostClass(TARGET_CLASS);
+        if (cls == null) return;
 
-            // 1. 重打包检测 → 永远返回 false
-            Method checkRepack = findMethod(cls, "check0DayRepack", 1);
-            if (checkRepack != null) {
-                checkRepack.setAccessible(true);
-                HookUtils.hookBefore(checkRepack, param -> {
-                    if (!isEnabled()) return;
-                    param.setResult(false);
-                });
-                // LogUtils.d(TAG, "hook check0DayRepack success");
-            }
+        // 1. 重打包检测 → 永远返回 false
+        HookItemHelper.hookReturnConstant(this, KEY_ENABLE, findMethod(cls, "check0DayRepack", 1), false);
 
-            // 2. 拿签名 → 返回空字节（让调用方拿不到真签名）
-            Method getSign = findMethod(cls, "getSign", 1);
-            if (getSign != null) {
-                getSign.setAccessible(true);
-                HookUtils.hookBefore(getSign, param -> {
-                    if (!isEnabled()) return;
-                    param.setResult(new byte[0]);
-                });
-                // LogUtils.d(TAG, "hook getSign success");
-            }
+        // 2. 拿签名 → 返回空字节（让调用方拿不到真签名）
+        HookItemHelper.hookReturnConstant(this, KEY_ENABLE, findMethod(cls, "getSign", 1), new byte[0]);
 
-            // 3. 签名 MD5 → 返回空串
-            Method getSigHash = findMethod(cls, "getSignatureHash", 1);
-            if (getSigHash != null) {
-                getSigHash.setAccessible(true);
-                HookUtils.hookBefore(getSigHash, param -> {
-                    if (!isEnabled()) return;
-                    param.setResult("");
-                });
-                // LogUtils.d(TAG, "hook getSignatureHash success");
-            }
+        // 3. 签名 MD5 → 返回空串
+        HookItemHelper.hookReturnConstant(this, KEY_ENABLE, findMethod(cls, "getSignatureHash", 1), "");
 
-            // 4. APK 版本读取 → 返回空串
-            Method getVer = findMethod(cls, "getPackageVersion", 1);
-            if (getVer != null) {
-                getVer.setAccessible(true);
-                HookUtils.hookBefore(getVer, param -> {
-                    if (!isEnabled()) return;
-                    param.setResult("");
-                });
-                // LogUtils.d(TAG, "hook getPackageVersion success");
-            }
-
-        } catch (Exception e) {
-            LogUtils.e(TAG, "loadHook: " + e.getMessage());
-        }
+        // 4. APK 版本读取 → 返回空串
+        HookItemHelper.hookReturnConstant(this, KEY_ENABLE, findMethod(cls, "getPackageVersion", 1), "");
     }
 
     /**

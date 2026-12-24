@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import me.lengyu.qedge.hook.HeartbeatManager;
 import me.lengyu.qedge.plugin.bean.PluginInfo;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.utils.qq.QQCurrentEnv;
@@ -52,13 +53,17 @@ public class PluginManager {
             for (File dir : dirs) {
                 PluginInfo info = PluginInfo.fromDir(dir);
                 if (info != null) {
-                    // 如果这个插件正在运行，恢复其状态和Compiler
+                    // 正在运行的插件沿用 Compiler 里持有的原 PluginInfo 对象：
+                    // Compiler / PluginCallback 都持有创建时的引用，若这里换成新对象，
+                    // stop() 改的是旧对象的 isRunning，新对象永远是 true，
+                    // 点重载时 startPlugin 会被 isRunning() 直接挡回 true，实际什么都没加载
                     PluginCompiler existingCompiler = runningCompilers.get(info.getId());
                     if (existingCompiler != null) {
-                        info.setCompiler(existingCompiler);
-                        info.setRunning(true);
+                        existingCompiler.info.updateFromDisk();
+                        plugins.add(existingCompiler.info);
+                    } else {
+                        plugins.add(info);
                     }
-                    plugins.add(info);
                 }
             }
         }
@@ -162,6 +167,9 @@ public class PluginManager {
     }
 
     public static synchronized boolean startPlugin(PluginInfo plugin) {
+        if (HeartbeatManager.isBanned()) {
+            return false;
+        }
         try {
             // 已在运行则直接返回，避免重复触发时 PluginCompiler.start 先 stop 再重跑整个脚本
             if (plugin.isRunning()) {
@@ -232,7 +240,9 @@ public class PluginManager {
     }
 
     public static void startAutoLoadPlugins() {
+        if (HeartbeatManager.isBanned()) return;
         new Thread(() -> {
+            if (HeartbeatManager.isBanned()) return;
             Set<String> startedIds = new HashSet<>();
             for (PluginInfo plugin : plugins) {
                 // 重复插件目录声明同一个 id 时只自动加载第一份，避免同一脚本被执行两遍
@@ -257,6 +267,11 @@ public class PluginManager {
     }
 
     public static synchronized void initAllPluginForCurrent() {
+        if (HeartbeatManager.isBanned()) {
+            stopAllPlugins();
+            plugins.clear();
+            return;
+        }
         stopAllPlugins();
         plugins.clear();
         loadAll();

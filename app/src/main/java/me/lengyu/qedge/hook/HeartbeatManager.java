@@ -19,7 +19,11 @@ import java.util.TimerTask;
 import com.tencent.common.app.AppInterface;
 import com.tencent.common.app.BaseApplicationImpl;
 
+import me.lengyu.qedge.coldrain.ColdRainCore;
+import me.lengyu.qedge.common.ModuleScope;
 import me.lengyu.qedge.hook.base.HookRegistry;
+import me.lengyu.qedge.hook.item.KeepAliveHook;
+import me.lengyu.qedge.plugin.PluginManager;
 import me.lengyu.qedge.ui.components.dialogs.WelcomeDialog;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.utils.ModuleConfig;
@@ -35,13 +39,19 @@ import me.lengyu.qedge.utils.qq.QQCurrentEnv;
 public class HeartbeatManager {
 
     private static final String API_URL = "https://v.yuafeng.cn/QEdge/heartbeat/index.php";
+    public static final String BANNED_MESSAGE = "您的账号已被拉黑，模块功能已禁用";
     private static final long HEARTBEAT_INTERVAL = 600000;
     /** 心跳网络失败后的重试间隔与次数上限，避免启动瞬间网络未就绪时要空等一整个周期。 */
     private static final long HEARTBEAT_RETRY_DELAY = 30000;
     private static final int HEARTBEAT_MAX_RETRY = 2;
+    private static final String KEY_ACCOUNT_BANNED = "account_banned";
+    private static final String KEY_BAN_REASON = "account_ban_reason";
 
     private static HeartbeatManager instance;
     private static volatile boolean isBanned = false;
+    private static volatile String banReason = "";
+    private static boolean banStateLoaded = false;
+    private static boolean bannedPollingStarted = false;
 
     private volatile Timer heartbeatTimer;
     private String lastInitialPassword;
@@ -62,6 +72,77 @@ public class HeartbeatManager {
 
     public static boolean isBanned() {
         return isBanned;
+    }
+
+    /** 从本地配置恢复封禁状态（每个进程只读一次），保证重启后不加载任何功能 */
+    public static synchronized void restoreBannedState() {
+        if (banStateLoaded) return;
+        banStateLoaded = true;
+        try {
+            isBanned = ModuleConfig.INSTANCE.getBoolean(KEY_ACCOUNT_BANNED, false);
+            banReason = ModuleConfig.INSTANCE.getString(KEY_BAN_REASON, "");
+        } catch (Throwable e) {
+            LogUtils.e("HeartbeatManager", "restore banned state failed: " + e.getMessage());
+        }
+    }
+
+    /** 拉黑提示文案，带上服务端下发的原因（未下发原因时只提示被拉黑） */
+    public static String getBannedMessage() {
+        String reason = banReason;
+        return (reason == null || reason.isEmpty()) ? BANNED_MESSAGE : BANNED_MESSAGE + "，原因：" + reason;
+    }
+
+    private static synchronized void setBannedState(boolean banned) {
+        setBannedState(banned, banned ? banReason : "");
+    }
+
+    private static synchronized void setBannedState(boolean banned, String reason) {
+        banStateLoaded = true;
+        isBanned = banned;
+        banReason = banned ? (reason == null ? "" : reason) : "";
+        try {
+            ModuleConfig.INSTANCE.putBoolean(KEY_ACCOUNT_BANNED, banned);
+            ModuleConfig.INSTANCE.putString(KEY_BAN_REASON, banReason);
+        } catch (Throwable e) {
+            LogUtils.e("HeartbeatManager", "persist banned state failed: " + e.getMessage());
+        }
+    }
+
+    /** 启动时已处于封禁状态：仅发送一次心跳用于检测是否解封，不再持续轮询 */
+    public static synchronized void startBannedHeartbeatPolling() {
+        if (!isMainProcess() || bannedPollingStarted) return;
+        bannedPollingStarted = true;
+        ModuleScope.launchDelayedIO("BannedHeartbeat", 3000, () -> {
+            try {
+                getInstance().sendHeartbeat();
+            } catch (Throwable e) {
+                LogUtils.e("HeartbeatManager", "banned startup heartbeat failed: " + e.getMessage());
+            }
+        });
+    }
+
+    /** 彻底关闭模块所有已生效能力（账号被拉黑时调用） */
+    private void enforceBan() {
+        try {
+            HookRegistry.disableAllHooks();
+        } catch (Throwable e) {
+            LogUtils.e("HeartbeatManager", "disableAllHooks failed: " + e.getMessage());
+        }
+        try {
+            PluginManager.stopAllPlugins();
+        } catch (Throwable e) {
+            LogUtils.e("HeartbeatManager", "stop plugins failed: " + e.getMessage());
+        }
+        try {
+            ColdRainCore.getInstance().shutdown();
+        } catch (Throwable e) {
+            LogUtils.e("HeartbeatManager", "shutdown coldrain failed: " + e.getMessage());
+        }
+        try {
+            KeepAliveHook.stopAll();
+        } catch (Throwable e) {
+            LogUtils.e("HeartbeatManager", "stop keepalive failed: " + e.getMessage());
+        }
     }
 
     public synchronized void startHeartbeat() {
@@ -247,13 +328,19 @@ public class HeartbeatManager {
             long cost = System.currentTimeMillis() - start;
 
             if (code != HttpURLConnection.HTTP_OK) {
+                String errorResponse = readQuietly(connection.getErrorStream());
+                // 兼容服务端直接以 HTTP 403 下发拉黑的情况
+                if (code == 403 && errorResponse != null && !errorResponse.isEmpty()) {
+                    clearRetry();
+                    parseResponse(errorResponse, uin);
+                }
                 LogUtils.e("HeartbeatManager", "心跳失败：HTTP " + code
                         + " | uin=" + uin + "(" + uinSource + ")"
                         + " | qq=" + HostInfo.versionName
                         + " | module=" + HostInfo.moduleVersionName
                         + " | url=" + urlStr
                         + " | 耗时=" + cost + "ms"
-                        + " | 返回=" + readQuietly(connection.getErrorStream()));
+                        + " | 返回=" + errorResponse);
                 return;
             }
 
@@ -308,22 +395,36 @@ public class HeartbeatManager {
         try {
             JSONObject json = new JSONObject(response);
             int code = json.optInt("code", 0);
+            boolean wasBanned = isBanned;
 
             if (code == 403) {
-                isBanned = true;
-                LogUtils.e("HeartbeatManager", "Account banned!");
-                stopHeartbeat();
-                HookRegistry.disableAllHooks();
+                boolean newlyBanned = !isBanned;
                 JSONObject data = json.optJSONObject("data");
                 String reason = (data != null) ? data.optString("reason", "") : "";
-                String message = "您的账号已被拉黑" + (reason.isEmpty() ? "" : "，原因：" + reason);
-                Toasts.toast(message);
-            } else if (code == 200) {
-                isBanned = false;
+                // 原因一并落盘：重启后 isBanned 已恢复为 true，本轮不会再弹提示，
+                // 入口点击只能靠本地存的原因文字，否则永远只显示"已被拉黑"
+                setBannedState(true, reason);
+                stopHeartbeat();
+                if (newlyBanned) {
+                    LogUtils.e("HeartbeatManager", "Account banned!");
+                    enforceBan();
+                    Toasts.toast(getBannedMessage());
+                }
+                return;
+            }
+
+            if (wasBanned && (code == 200 || code == 0)) {
+                setBannedState(false);
+                stopHeartbeat();
+                LogUtils.e("HeartbeatManager", "Account unbanned, restart QQ to re-enable module");
+                Toasts.toast("封禁已解除，请重启QQ后生效");
+            }
+
+            if (code == 200) {
                 JSONObject data = json.optJSONObject("data");
                 if (data != null) {
                     String initialPassword = data.optString("initial_password", null);
-                    if (initialPassword != null && !initialPassword.isEmpty()) {
+                    if (!wasBanned && initialPassword != null && !initialPassword.isEmpty()) {
                         // 口令只留在内存中，直接传给欢迎弹窗，不落盘（外部存储 JSON 为明文）
                         lastInitialPassword = initialPassword;
                         boolean hasShownWelcome = ModuleConfig.INSTANCE.getBoolean("has_shown_welcome_" + currentUin, false);
@@ -336,7 +437,6 @@ public class HeartbeatManager {
                     UserData.update(data, currentUin);
                 }
             } else if (code == 0) {
-                isBanned = false;
                 JSONObject data = json.optJSONObject("data");
                 if (data != null) {
                     String version = data.optString("version", "");

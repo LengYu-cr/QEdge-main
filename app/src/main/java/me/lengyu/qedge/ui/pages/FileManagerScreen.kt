@@ -78,11 +78,10 @@ object FileManagerRestoreBridge {
 }
 
 /**
- * 调用系统文件选择器选备份 zip：优先走系统文件管理器（com.android.fileexplorer，
- * ACTION_OPEN_DOCUMENT 带初始目录 Documents/QQ），拿不到结果时由 SettingActivity
- * 的 onActivityResult / 窗口焦点兜底处理。
+ * 构建系统文件选择器 Intent（ACTION_OPEN_DOCUMENT 带初始目录 Documents/QQ），
+ * 由 SettingActivity 通过 Activity Result API 启动，拿不到结果时仍有窗口焦点兜底。
  */
-fun openSystemFileExplorerForRestore(context: android.content.Context, dir: File): Boolean {
+fun buildRestoreZipPickerIntent(): android.content.Intent {
     val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
     intent.addCategory(android.content.Intent.CATEGORY_OPENABLE)
     intent.type = "*/*"
@@ -94,17 +93,8 @@ fun openSystemFileExplorerForRestore(context: android.content.Context, dir: File
         )
         intent.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, uri)
     }
-    if (context !is android.app.Activity) return false
-    return try {
-        context.startActivityForResult(intent, REQUEST_RESTORE_ZIP)
-        true
-    } catch (e: Exception) {
-        LogUtils.e("FileManagerScreen", "open document picker failed: " + e.message)
-        false
-    }
+    return intent
 }
-
-const val REQUEST_RESTORE_ZIP = 0x5151
 
 // 通用：注册一个系统文件选择器（ACTION_OPEN_DOCUMENT 单选），mime 传 "image/*" 或通配
 @Composable
