@@ -130,7 +130,7 @@ import me.lengyu.qedge.coldrain.ai.McpClient
 import me.lengyu.qedge.coldrain.ai.McpServer
 import me.lengyu.qedge.coldrain.ai.McpWindow
 import me.lengyu.qedge.coldrain.ai.ToolLog
-import me.lengyu.qedge.hook.item.KeepAliveHook
+import me.lengyu.qedge.hook.item.keepalive.KeepAliveHook
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
 import me.lengyu.qedge.ui.components.atoms.QEdgeCard
 import me.lengyu.qedge.ui.components.atoms.QEdgeSwitch

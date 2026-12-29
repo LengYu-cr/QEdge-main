@@ -1,6 +1,6 @@
 package me.lengyu.qedge.utils.dexkit
 
-import me.lengyu.qedge.hook.item.QZoneLikeTool
+import me.lengyu.qedge.hook.item.qzone.QZoneLikeTool
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.qq.TroopTool
@@ -131,7 +131,6 @@ object DexKitCache {
             // 取不到宿主 APK 信息时不做指纹校验，避免误删有效缓存
             val fingerprint = hostFingerprint()
             if (fingerprint.isNotEmpty() && jsonObject.optString(FINGERPRINT_KEY) != fingerprint) {
-                LogUtils.i("DexKitCache", "host apk changed, drop stale cache")
                 clearAll()
                 return@runCatching false
             }

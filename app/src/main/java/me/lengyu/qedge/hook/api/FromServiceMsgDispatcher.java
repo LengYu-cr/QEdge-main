@@ -2,9 +2,11 @@ package me.lengyu.qedge.hook.api;
 
 import com.tencent.qphone.base.remote.FromServiceMsg;
 
+import me.lengyu.qedge.common.ModuleScope;
 import me.lengyu.qedge.utils.HookUtils;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.utils.ReflectUtils;
+import me.lengyu.qedge.utils.qq.HostReady;
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation;
 import me.lengyu.qedge.utils.json.ProtoData;
 
@@ -25,7 +27,7 @@ public class FromServiceMsgDispatcher {
     private static final String TAG = "FromServiceMsgDispatcher";
     private static final String SERVICE_CMD = "trpc.msg.olpush.OlPushService.MsgPush";
 
-    private static boolean hooked = false;
+    private static boolean installScheduled = false;
     private static final CopyOnWriteArrayList<DispatcherListener> listeners = new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArrayList<FeedsListener> feedsListeners = new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArrayList<TroopJoinListener> joinListeners = new CopyOnWriteArrayList<>();
@@ -177,9 +179,25 @@ public class FromServiceMsgDispatcher {
     }
 
     public static void loadHook() {
-        if (hooked) return;
-        hooked = true;
+        synchronized (FromServiceMsgDispatcher.class) {
+            if (installScheduled) return;
+            installScheduled = true;
+        }
+        // MSFServlet.onReceive 会在 QQ 启动期被调用，等宿主运行时就绪后再挂 Hook，
+        // 避免与 QQ 启动流程撞车（曾触发 Pine 分发空对象原生崩溃）
+        ModuleScope.launchIOJava(TAG, () -> {
+            if (!HostReady.awaitReadyRetry(TAG, HostReady.DEFAULT_TIMEOUT_MS)) {
+                LogUtils.e(TAG, "interrupted, skip loadHook");
+                synchronized (FromServiceMsgDispatcher.class) {
+                    installScheduled = false;
+                }
+                return;
+            }
+            installHook();
+        });
+    }
 
+    private static void installHook() {
         try {
             ClassLoader classLoader = ReflectUtils.hostClassLoader;
             if (classLoader == null) {

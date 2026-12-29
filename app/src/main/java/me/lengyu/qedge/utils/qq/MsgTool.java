@@ -397,8 +397,9 @@ public class MsgTool {
                     int duration = 1;
 
                     if (isSilkFile(pttPath)) {
-                        QQRecorderUtilsImpl qqRecorderUtilsImpl = new QQRecorderUtilsImpl();
-                        duration = qqRecorderUtilsImpl.getFilePlayTime(pttPath);
+                        // 自算帧数×20ms，不调 QQ 解析器（getFilePlayTime 对转码文件可能卡死）
+                        int ms = silkDurationMs(pttPath);
+                        duration = ms > 0 ? ms : 1;
                     } else {
                         android.media.MediaPlayer mp = new android.media.MediaPlayer();
                         try {
@@ -507,6 +508,7 @@ public class MsgTool {
     }
 
      public static String handlePttPath(String path) {
+        if (path == null || path.isEmpty()) return null;
         if (path.startsWith("http")) {
             String savePath = QQCurrentEnv.getCurrentDir() + "cache/ptt/" ;
             cleanCacheDir(savePath);
@@ -673,7 +675,6 @@ public class MsgTool {
                     @Override
                     public void onResult(int i, String str) {
                         if (i == 0) {
-                             LogUtils.i("MsgTool", "recallMsg success: " + msgId);
                         } else {
                             LogUtils.e("MsgTool", "recallMsg failed: " + msgId + ", " + str);
                         }
@@ -949,13 +950,49 @@ public class MsgTool {
      */
     private static boolean isSilkFile(String path) {
         try (FileInputStream input = new FileInputStream(path)) {
-            byte[] header = new byte[9];
-            if (input.read(header) != 9) return false;
-            String ascii = new String(header, StandardCharsets.US_ASCII);
-            if ("#!SILK_V3".equals(ascii)) return true;
-            return header[0] == 0x02 && "#!SILK_V3".equals(ascii.substring(1));
+            // 必须读满 10 字节：带 0x02 前缀时前 9 字节是 "02#!SILK_V"，
+            // substring(1) 只有 8 字符永远不等于 "#!SILK_V3"（旧实现对带前缀文件恒 false）
+            byte[] header = new byte[10];
+            int n = input.read(header);
+            if (n >= 9 && "#!SILK_V3".equals(new String(header, 0, 9, StandardCharsets.US_ASCII))) {
+                return true;
+            }
+            return n >= 10 && header[0] == 0x02
+                    && "#!SILK_V3".equals(new String(header, 1, 9, StandardCharsets.US_ASCII));
         } catch (Throwable e) {
             return path.toLowerCase().endsWith(".silk");
+        }
+    }
+
+    /**
+     * 自算 silk 时长（毫秒）：腾讯格式 0x02 + #!SILK_V3 + 重复的 [u16le 长度][帧]，
+     * silk 帧固定 20ms——遍历数帧 × 20 即得。不调 QQ 的 getFilePlayTime / MediaPlayer：
+     * 前者对未知文件可能卡死（16k/24k 发送卡死实锤），后者不支持 silk 必失败。
+     * 解析走不到文件尾（坏帧/被 ff ff 结束符截断）按已走出的帧数算，异常返回 -1。
+     */
+    private static int silkDurationMs(String path) {
+        try (FileInputStream input = new FileInputStream(path)) {
+            byte[] data = input.readAllBytes();
+            int size = data.length;
+            int off = 0;
+            if (size >= 10 && data[0] == 0x02
+                    && "#!SILK_V3".equals(new String(data, 1, 9, StandardCharsets.US_ASCII))) {
+                off = 10;
+            } else if (size >= 9 && "#!SILK_V3".equals(new String(data, 0, 9, StandardCharsets.US_ASCII))) {
+                off = 9;
+            } else {
+                return -1;
+            }
+            int frames = 0;
+            while (off + 2 <= size) {
+                int len = (data[off] & 0xFF) | ((data[off + 1] & 0xFF) << 8);
+                if (len == 0 || off + 2 + len > size) break;
+                off += 2 + len;
+                frames++;
+            }
+            return frames > 0 ? frames * 20 : -1;
+        } catch (Throwable e) {
+            return -1;
         }
     }
 }

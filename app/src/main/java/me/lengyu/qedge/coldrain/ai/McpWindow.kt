@@ -30,7 +30,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import me.lengyu.qedge.coldrain.ColdRainCore
 import me.lengyu.qedge.hook.HeartbeatManager
-import me.lengyu.qedge.hook.item.KeepAliveHook
+import me.lengyu.qedge.hook.item.keepalive.KeepAliveHook
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.Toasts

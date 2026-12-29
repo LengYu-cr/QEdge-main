@@ -11,7 +11,7 @@ import me.lengyu.qedge.hook.api.OnTroopJoin;
 import me.lengyu.qedge.hook.api.OnTroopQuit;
 import me.lengyu.qedge.hook.api.OnTroopJoinRequest;
 import me.lengyu.qedge.hook.api.OnTroopShutUp;
-import me.lengyu.qedge.hook.item.ImageSummary;
+import me.lengyu.qedge.hook.item.chat.ImageSummary;
 import me.lengyu.qedge.plugin.bean.MsgData;
 import me.lengyu.qedge.plugin.bean.PluginInfo;
 
@@ -32,6 +32,43 @@ public class PluginCallback {
      * 注意这只是一个兜底，脚本里调 ui(...) 互等的场景仍会走到这里超时。
      */
     private static final long MAIN_THREAD_BUDGET_MS = 200L;
+
+    /**
+     * 脚本 getMsg/getSummary 注册情况的探测缓存：null=未探测。
+     * 之前每次发送都同步抢解释器闸门探测，脚本没注册也照样排队等，闸门一忙就把
+     * 发送堵满 200ms 预算（超时后任务还占着单线程，后续发送连锁全卡）。缓存后
+     * 未注册的脚本发送路径零等待，只在脚本热加载时失效重探。
+     */
+    private static volatile Boolean cachedHasGetMsg;
+    private static volatile Boolean cachedHasGetSummary;
+    /** 补探测线程门闩：闸门忙时探测线程会挂着等，不能重复堆线程 */
+    private static final java.util.concurrent.atomic.AtomicBoolean probePending =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    /** 脚本热加载（loadJava 等）后调用，清探测缓存让下条消息重新探测 */
+    public static void invalidateMsgHookCache() {
+        cachedHasGetMsg = null;
+        cachedHasGetSummary = null;
+    }
+
+    /**
+     * 后台 daemon 线程补探测：不占任何线程池、不阻塞发送路径。
+     * 闸门被脚本长任务占着时线程挂着等，空闲后填上缓存，之后的发送全部零开销。
+     */
+    private static void startMsgHookProbe(BshEngine engine) {
+        if (!probePending.compareAndSet(false, true)) return;
+        Thread t = new Thread(() -> {
+            try {
+                cachedHasGetMsg = engine.hasFunction("getMsg");
+                cachedHasGetSummary = engine.hasFunction("getSummary");
+            } catch (Throwable ignored) {
+            } finally {
+                probePending.set(false);
+            }
+        }, "msg-hook-probe");
+        t.setDaemon(true);
+        t.start();
+    }
 
     private final PluginCompiler compiler;
     private final PluginInfo info;
@@ -95,14 +132,20 @@ public class PluginCallback {
             BshEngine engine = info.getCompiler().getEngine();
             if (engine == null) return;
 
-            if (Looper.myLooper() != Looper.getMainLooper()) {
-                // 非主线程没有卡 UI 的风险，直接同步执行，改写立即可见
-                interceptSend(engine, elements, null);
+            // 探测/注册判断在发送线程同步完成（微秒级），不进任务池——否则 javaExecutor
+            // 被插件回调（onMsg → 脚本转码，可占几秒）占着时，发送 task 排队导致
+            // task.get 必超时，每条消息都卡 200ms。未探测→后台补探后放行；
+            // 已探测且未注册 getMsg/getSummary→直接放行，与 javaExecutor 是否空闲无关。
+            Boolean hasGetMsg = cachedHasGetMsg;
+            Boolean hasGetSummary = cachedHasGetSummary;
+            if (hasGetMsg == null || hasGetSummary == null) {
+                startMsgHookProbe(engine);
                 return;
             }
-            // 点发送走主线程：callFunction / hasFunction 都要抢解释器闸门，
-            // 脚本在跑长任务时这里会一直等；脚本里再调 ui(...) 更是主线程等脚本、脚本等主线程。
-            // 只给固定预算，超时就放弃本次改写、原消息照常发出，最坏情况不阻塞输入。
+            if (!hasGetMsg && !hasGetSummary) return;
+
+            // 只有注册了 getMsg/getSummary 的脚本才需要改写：进单线程池抢闸门执行，
+            // 固定预算，超时就放弃本次改写、原消息照常发出
             AtomicBoolean abandon = new AtomicBoolean(false);
             Future<?> task;
             try {
@@ -114,9 +157,8 @@ public class PluginCallback {
             try {
                 task.get(MAIN_THREAD_BUDGET_MS, TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
+                // 超时 = 脚本正占着解释器闸门，静默放弃、消息照发
                 abandon.set(true);
-                PluginError.callError(new IllegalStateException(
-                        "getMsg/getSummary 超过 " + MAIN_THREAD_BUDGET_MS + "ms，本次发送不做改写"), info);
             } catch (InterruptedException e) {
                 abandon.set(true);
                 Thread.currentThread().interrupt();
@@ -135,14 +177,14 @@ public class PluginCallback {
     private void interceptSend(BshEngine engine, Object elements, AtomicBoolean abandon) {
         try {
             if (abandon != null && abandon.get()) return;
-            boolean hasGetMsg = engine.hasFunction("getMsg");
-            boolean hasGetSummary = engine.hasFunction("getSummary");
-            if (!hasGetMsg && !hasGetSummary) return;
+            // 注册判断已在 sendMsgListener 同步完成（只有注册了才进到这里），这里只读缓存
+            Boolean hasGetMsg = cachedHasGetMsg;
+            Boolean hasGetSummary = cachedHasGetSummary;
             if (!(elements instanceof Iterable)) return;
 
             for (Object element : (Iterable<?>) elements) {
                 if (abandon != null && abandon.get()) return;
-                if (hasGetMsg) {
+                if (Boolean.TRUE.equals(hasGetMsg)) {
                     Object textElement = me.lengyu.qedge.utils.ReflectUtils.getFieldValue(element, "textElement");
                     if (textElement != null) {
                         String content = (String) me.lengyu.qedge.utils.ReflectUtils.getFieldValue(textElement, "content");
@@ -154,7 +196,7 @@ public class PluginCallback {
                     }
                 }
 
-                if (hasGetSummary && !ImageSummary.isModuleEnabled()) {
+                if (Boolean.TRUE.equals(hasGetSummary) && !ImageSummary.isModuleEnabled()) {
                     Object picElement = me.lengyu.qedge.utils.ReflectUtils.getFieldValue(element, "picElement");
                     if (picElement != null) {
                         String summary = (String) me.lengyu.qedge.utils.ReflectUtils.getFieldValue(picElement, "summary");

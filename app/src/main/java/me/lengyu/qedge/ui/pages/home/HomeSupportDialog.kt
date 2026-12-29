@@ -43,14 +43,14 @@ internal fun HomeSupportDialog(onDismiss: () -> Unit) {
 
             SupportItem(
                 name = "QQ",
-                version = "9.1.67-9.5.0",
+                version = "9.1.67-9.5.5",
                 features = listOf("Java脚本", "文件管理器", "冷雨Java嵌入版", "好玩的模块功能", "大肥鱼AI")
             )
             SupportDivider()
             SupportItem(
                 name = "TIM",
                 version = "不知道-4.1.0",
-                features = listOf("Java脚本", "文件管理器", "冷雨Java嵌入版", "好玩的模块功能")
+                features = listOf("Java脚本", "文件管理器", "冷雨Java嵌入版", "好玩的模块功能", "大肥鱼AI")
             )
             SupportDivider()
             SupportItem(

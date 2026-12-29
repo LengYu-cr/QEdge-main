@@ -89,9 +89,9 @@ import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.plugin.view.ChatSettingLoader
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
-import me.lengyu.qedge.hook.item.LevelBoost
-import me.lengyu.qedge.hook.item.KeepAliveHook
-import me.lengyu.qedge.hook.item.QLogRedirect
+import me.lengyu.qedge.hook.item.level.LevelBoost
+import me.lengyu.qedge.hook.item.keepalive.KeepAliveHook
+import me.lengyu.qedge.hook.item.quick.QLogRedirect
 import me.lengyu.qedge.hook.UserData
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Box as ComposeBox
@@ -130,6 +130,7 @@ data class HomePageState(
     val repeatKeepEffect: Boolean,
     val repeatDoubleTap: Boolean,
     val grayTipDelete: Boolean,
+    val groupLocationEdit: Boolean,
     val friendManage: Boolean,
     val friendAutoAgree: Boolean,
     val deleteFriendNotify: Boolean,
@@ -139,6 +140,8 @@ data class HomePageState(
     val imageRatioHeight: String,
     val voiceSpeedEnabled: Boolean,
     val voiceSpeedValue: String,
+    val inputHintEnabled: Boolean,
+    val inputHintText: String,
     val forceSpeakerEnabled: Boolean,
     val qlogRedirectMode: String,
     val imageSummaryEnabled: Boolean,
@@ -172,6 +175,8 @@ data class HomePageState(
     val disableWebSecurityCheck: Boolean,
     val webJsAllowlistEnabled: Boolean,
     val webJsAllowlistRules: String,
+    val authSignPkgMap: String,
+    val authSignEnabled: Boolean,
     val disableSecCheck: Boolean,
     val removeQrCodeCheck: Boolean,
     val skipScanWaitTime: Boolean,
@@ -240,6 +245,7 @@ data class HomePageCallbacks(
     val onRepeatMsgIconClick: () -> Unit,
     val onRepeatModeClick: () -> Unit,
     val onGrayTipDeleteToggle: (Boolean) -> Unit,
+    val onGroupLocationEditToggle: (Boolean) -> Unit,
     val onFriendManageToggle: (Boolean) -> Unit,
     val onFriendManageClick: () -> Unit,
     val onFriendAutoAgreeToggle: (Boolean) -> Unit,
@@ -250,6 +256,8 @@ data class HomePageCallbacks(
     val onImageRatioConfigClick: () -> Unit,
     val onVoiceSpeedToggle: (Boolean) -> Unit,
     val onVoiceSpeedConfigClick: () -> Unit,
+    val onInputHintToggle: (Boolean) -> Unit,
+    val onInputHintConfigClick: () -> Unit,
     val onForceSpeakerToggle: (Boolean) -> Unit,
     val onQLogRedirectToggle: (Boolean) -> Unit,
     val onQLogRedirectModeClick: () -> Unit,
@@ -279,6 +287,8 @@ data class HomePageCallbacks(
     val onDisableWebSecurityCheckToggle: (Boolean) -> Unit,
     val onWebJsAllowlistToggle: (Boolean) -> Unit,
     val onWebJsAllowlistConfigClick: () -> Unit,
+    val onAuthSignPkgMapConfigClick: () -> Unit,
+    val onAuthSignEnabledToggle: (Boolean) -> Unit,
     val onDisableSecCheckToggle: (Boolean) -> Unit,
     val onRemoveQrCodeCheckToggle: (Boolean) -> Unit,
     val onSkipScanWaitTimeToggle: (Boolean) -> Unit,

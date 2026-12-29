@@ -276,7 +276,6 @@ public final class McpServer {
             if (notification) {
                 // notifications/initialized 等通知直接收下
                 if ("notifications/initialized".equals(rpcMethod)) {
-                    LogUtils.i(TAG, "外部客户端初始化完成");
                 }
                 respond(client, 202, "Accepted", null, "", false);
                 return;

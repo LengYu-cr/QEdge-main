@@ -343,6 +343,9 @@ public class ColdRainAi {
 
     private final ExecutorService[] chatPools = new ExecutorService[CHAT_POOLS];
 
+    /** 语音回复线程池（按会话分片）：tts 网络 + silk 转码都很重，和聊天分开，转码期间不堵消息 */
+    private final ExecutorService[] voicePools = new ExecutorService[CHAT_POOLS];
+
     /** 生图线程池：和聊天分开，出图慢也不会堵住对话 */
     private final ExecutorService imagePool = Executors.newFixedThreadPool(2);
 
@@ -410,6 +413,7 @@ public class ColdRainAi {
     private ColdRainAi() {
         for (int i = 0; i < CHAT_POOLS; i++) {
             chatPools[i] = Executors.newSingleThreadExecutor();
+            voicePools[i] = Executors.newSingleThreadExecutor();
         }
     }
 
@@ -417,6 +421,12 @@ public class ColdRainAi {
     private ExecutorService chatPool(String targetId) {
         int hash = targetId == null ? 0 : targetId.hashCode();
         return chatPools[Math.floorMod(hash, CHAT_POOLS)];
+    }
+
+    /** 语音链路分片：同会话语音按序发出，不同会话互不阻塞，且不占 chatPool */
+    private ExecutorService voicePool(String targetId) {
+        int hash = targetId == null ? 0 : targetId.hashCode();
+        return voicePools[Math.floorMod(hash, CHAT_POOLS)];
     }
 
     // ---------------------------------------------------------------- 初始化
@@ -724,8 +734,6 @@ public class ColdRainAi {
                 summaries.put(targetId, text);
                 saveSummaries();
                 saveHistory();
-                LogUtils.i(TAG, "长期记忆已更新 " + targetId + "：压缩 " + chunk.size()
-                        + " 条，摘要 " + text.length() + " 字");
             } catch (Throwable e) {
                 LogUtils.e(TAG, "压缩历史失败: " + e.getMessage());
             } finally {
@@ -935,7 +943,6 @@ public class ColdRainAi {
             String summary = replySummary(msg);
             if (!summary.isEmpty()) {
                 quotedText = summary;
-                LogUtils.i(TAG, "引用消息(仅摘要) " + summary);
             }
         }
         if (quoted != null) {
@@ -994,7 +1001,6 @@ public class ColdRainAi {
         long now = System.currentTimeMillis();
         Long last = cooldown.get(targetId);
         if (last != null && now - last < COOLDOWN_MS) {
-            LogUtils.i(TAG, "冷却中 target=" + targetId);
             return;
         }
         cooldown.put(targetId, now);
@@ -2002,11 +2008,9 @@ public class ColdRainAi {
                     // 工具存在但当前身份权限不够
                     result = "{\"ok\":false,\"error\":\"权限不足：这组 MCP 工具要求更高权限\"}";
                     toolFailed = true;
-                    LogUtils.i(TAG, "权限不足，拒绝 MCP 工具: " + name + " perm=" + perm);
                 } else {
                     result = "{\"ok\":false,\"error\":\"不存在的工具，只能使用定义里给出的工具\"}";
                     toolFailed = true;
-                    LogUtils.i(TAG, "AI 编造工具名: " + name);
                 }
                 ToolLog.write(targetId, name, args, result);
 
@@ -2103,6 +2107,12 @@ public class ColdRainAi {
 
     private void sendReply(MsgData msg, String reply, boolean isGroup, String targetId) {
         if (reply == null || reply.trim().isEmpty()) return;
+        // 回复链含 tts 网络请求和 silk 转码（长音频要解码+编码好几秒），
+        // 整条丢语音分片池：chatPool 立即空出来，转码期间同分片的新消息照常处理
+        voicePool(targetId).execute(() -> doSendReply(msg, reply, isGroup, targetId));
+    }
+
+    private void doSendReply(MsgData msg, String reply, boolean isGroup, String targetId) {
         // 自动断句关闭：接口只请求一次，模型输出完整后整段作为一条消息发出
         if (!autoSplitEnabled()) {
             sendReplyAsOne(msg, reply);

@@ -72,10 +72,6 @@ public class PluginCompiler {
 
         @Override
         public void onResult(String text) {
-            // 脚本返回值：只有开调试开关时才记，平时没有诊断价值
-            if (ModuleConfig.getBoolean("debug_plugin_result", false)) {
-                LogUtils.d("[PLUGIN-RESULT][" + info.getId() + "]", text);
-            }
         }
     };
 
@@ -114,9 +110,7 @@ public class PluginCompiler {
         }
 
         try {
-            long tCreate0 = System.currentTimeMillis();
             engine = BshEngine.create(host);
-            long tCreate1 = System.currentTimeMillis();
             if (engine == null) {
                 LogUtils.e("[DEBUG-PLUGIN]", "DP-004 ERROR: librbsh.so 加载失败: " + BshEngine.loadError());
                 throw new IllegalStateException("librbsh.so load failed: " + BshEngine.loadError());
@@ -139,22 +133,11 @@ public class PluginCompiler {
             engine.setGlobal("pluginId", info.getId());
             registerApiMethods(engine);
 
-            long tPrep1 = System.currentTimeMillis();
-
             synchronized (lastError) {
                 lastError.setLength(0);
             }
             String scriptText = readScriptText(scriptFile);
-            long tRead1 = System.currentTimeMillis();
             int rc = engine.eval(scriptText, scriptFile.getAbsolutePath(), info.getDirPath());
-            long tEval1 = System.currentTimeMillis();
-            // 加载耗时拆解：create 建引擎、prep 装宿主全局与 API、read 读脚本、eval 解析 + 执行。
-            // 只在开调试开关时输出，避免每次加载都刷一行
-            if (ModuleConfig.getBoolean("debug_plugin_timing", false)) {
-                LogUtils.d("[TIMING][" + info.getId() + "]", "create=" + (tCreate1 - tCreate0)
-                        + "ms prep=" + (tPrep1 - tCreate1) + "ms read=" + (tRead1 - tPrep1)
-                        + "ms eval=" + (tEval1 - tRead1) + "ms bytes=" + scriptText.length());
-            }
             if (rc != 0) {
                 String detail = takeLastError();
                 String message = "script eval failed: " + scriptFile.getAbsolutePath()

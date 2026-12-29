@@ -63,12 +63,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.lengyu.qedge.common.ModuleScope
-import me.lengyu.qedge.hook.item.HideQmateTitleIcon
-import me.lengyu.qedge.hook.item.BlockIceBreakWelcome
-import me.lengyu.qedge.hook.item.HideAioPet
-import me.lengyu.qedge.hook.item.SimplifyDrawer
+import me.lengyu.qedge.hook.item.purify.HideQmateTitleIcon
+import me.lengyu.qedge.hook.item.purify.BlockIceBreakWelcome
+import me.lengyu.qedge.hook.item.purify.HideAioPet
+import me.lengyu.qedge.hook.item.purify.SimplifyDrawer
 import me.lengyu.qedge.hook.entry.QQSettingMeEntry
-import me.lengyu.qedge.hook.item.HideGroupVipBadge
+import me.lengyu.qedge.hook.item.purify.HideGroupVipBadge
 import me.lengyu.qedge.ui.components.atoms.ActionButton
 import me.lengyu.qedge.ui.components.dialogs.ConfirmDialog
 import me.lengyu.qedge.ui.components.molecules.AnimatedListItem
@@ -93,19 +93,19 @@ import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.utils.Toasts
-import me.lengyu.qedge.hook.item.ProtoBufferInterceptor
-import me.lengyu.qedge.hook.item.ZplanAvatarUpload
+import me.lengyu.qedge.hook.item.quick.ProtoBufferInterceptor
+import me.lengyu.qedge.hook.item.profile.ZplanAvatarUpload
 import me.lengyu.qedge.utils.dexkit.DexKitCache
 import me.lengyu.qedge.utils.dexkit.DexKitFinder
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
 import me.lengyu.qedge.plugin.view.ChatSettingLoader
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
-import me.lengyu.qedge.hook.item.AutoAgreeFriend
-import me.lengyu.qedge.hook.item.LevelBoost
-import me.lengyu.qedge.hook.item.KeepAliveHook
+import me.lengyu.qedge.hook.item.friend.AutoAgreeFriend
+import me.lengyu.qedge.hook.item.level.LevelBoost
+import me.lengyu.qedge.hook.item.keepalive.KeepAliveHook
 import me.lengyu.qedge.coldrain.ai.McpServer
 import me.lengyu.qedge.coldrain.ai.McpWindow
-import me.lengyu.qedge.hook.item.QLogRedirect
+import me.lengyu.qedge.hook.item.quick.QLogRedirect
 import me.lengyu.qedge.hook.UserData
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Box as ComposeBox
@@ -402,6 +402,19 @@ internal fun HomePage(
                 SettingGap(12)
 
                 SettingSwitchItem(
+                    title = HomeRowText.INPUT_HINT,
+                    subtitle = run {
+                        val t = state.inputHintText.ifBlank { "Type in words......" }
+                        "提示语：$t，点击修改"
+                    },
+                    checked = state.inputHintEnabled,
+                    onCheckedChange = callbacks.onInputHintToggle,
+                    onClick = callbacks.onInputHintConfigClick
+                )
+
+                SettingGap(12)
+
+                SettingSwitchItem(
                     title = HomeRowText.FORCE_SPEAKER,
                     checked = state.forceSpeakerEnabled,
                     onCheckedChange = callbacks.onForceSpeakerToggle
@@ -570,6 +583,7 @@ internal fun HomePage(
                                         when (shape) {
                                             ZplanAvatarUpload.ZplanAvatarShape.CIRCLE -> ZplanAvatarUpload.uploadCircle(uri)
                                             ZplanAvatarUpload.ZplanAvatarShape.SHIELD -> ZplanAvatarUpload.uploadBigShield(uri)
+                                            ZplanAvatarUpload.ZplanAvatarShape.SQUARE -> ZplanAvatarUpload.uploadSquare(uri)
                                             ZplanAvatarUpload.ZplanAvatarShape.NORMAL -> ZplanAvatarUpload.uploadZplan(uri)
                                         }
                                     }.onFailure { Toasts.toast("上传失败：" + (it.message ?: "未知错误")) }
@@ -579,7 +593,7 @@ internal fun HomePage(
 
                         SettingClickItem(
                             title = HomeRowText.UPLOAD_ZPLAN_AVATAR,
-                            subtitle = "弹窗里切换：普通（原图直传）/ 盾牌（上方形下圆弧）/ 圆形，盾牌和圆形比普通头像大（÷0.85）。先预览再上传，开着头像挂件时失效",
+                            subtitle = "弹窗里切换：普通（原图直传）/ 盾牌（上方形下圆弧）/ 圆形 / 正方形（cp=1 实测），盾牌和圆形比普通头像大（÷0.85）。先预览再上传，开着头像挂件时失效",
                             onClick = { showZplanDialog = true }
                         )
 
@@ -1199,6 +1213,16 @@ internal fun HomePage(
                     SettingGap(4)
 
                     SettingSwitchItem(
+                        title = HomeRowText.AUTH_SIGN_MAP,
+                        subtitle = "修复重签名应用授权QQ登录时提示非官方应用",
+                        checked = state.authSignEnabled,
+                        onCheckedChange = callbacks.onAuthSignEnabledToggle,
+                        onClick = callbacks.onAuthSignPkgMapConfigClick
+                    )
+
+                    SettingGap(4)
+
+                    SettingSwitchItem(
                         title = HomeRowText.DISABLE_SEC_CHECK,
                         checked = state.disableSecCheck,
                         onCheckedChange = callbacks.onDisableSecCheckToggle
@@ -1429,6 +1453,14 @@ private fun QuickActionsCard(
                     title = HomeRowText.GRAY_TIP_DELETE,
                     checked = state.grayTipDelete,
                     onCheckedChange = callbacks.onGrayTipDeleteToggle
+                )
+
+                SettingGap(12)
+                SettingSwitchItem(
+                    title = HomeRowText.GROUP_LOCATION_EDIT,
+                    subtitle = "修改群地点页面添加输入框，输入后直接保存",
+                    checked = state.groupLocationEdit,
+                    onCheckedChange = callbacks.onGroupLocationEditToggle
                 )
 
                 SettingGap(12)

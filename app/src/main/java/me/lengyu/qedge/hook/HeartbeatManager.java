@@ -22,7 +22,7 @@ import com.tencent.common.app.BaseApplicationImpl;
 import me.lengyu.qedge.coldrain.ColdRainCore;
 import me.lengyu.qedge.common.ModuleScope;
 import me.lengyu.qedge.hook.base.HookRegistry;
-import me.lengyu.qedge.hook.item.KeepAliveHook;
+import me.lengyu.qedge.hook.item.keepalive.KeepAliveHook;
 import me.lengyu.qedge.plugin.PluginManager;
 import me.lengyu.qedge.ui.components.dialogs.WelcomeDialog;
 import me.lengyu.qedge.utils.LogUtils;

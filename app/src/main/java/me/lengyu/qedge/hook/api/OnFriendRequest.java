@@ -154,7 +154,6 @@ public class OnFriendRequest extends BaseApiHookItem<OnFriendRequest.FriendReque
             final int msgType = intValue(unwrap(ReflectUtils.getFieldValue(structMsg, "msg_type")));
             final long doubtFlag = longValue(unwrap(ReflectUtils.getFieldValue(msg, "uint32_doubt_flag")));
 
-            LogUtils.i(TAG, "friend request uin=" + fUin + " nick=" + nick + " subType=" + subType);
             lastRequestTime.put(fUin, time);
             ModuleScope.launchIOJava(TAG, () -> {
                 String uid = FriendTool.isValidUin(fUin) ? FriendTool.getUidFromUin(fUin) : "";

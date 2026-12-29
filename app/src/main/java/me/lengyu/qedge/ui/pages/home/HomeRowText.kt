@@ -110,8 +110,14 @@ internal object HomeRowText {
     @field:RowText(title = "解除输入框字数上限", subtitle = "解除聊天输入框字数限制，可输入超长文本（重启QQ生效）", card = "card_chat")
     val FORCE_INPUT_NO_LIMIT = "解除输入框字数上限"
 
+    @field:RowText(title = "自定义输入提示", subtitle = "自定义聊天输入框的灰字提示语，点击配置", card = "card_chat")
+    val INPUT_HINT = "自定义输入提示"
+
     @field:RowText(title = "强制显示输入框全屏按钮", subtitle = "强制全屏输入按钮始终显示，不随行数隐藏", card = "card_quick_actions")
     val FORCE_FULLSCREEN_BTN = "强制显示输入框全屏按钮"
+
+    @field:RowText(title = "自定义群地点", subtitle = "修改群地点页面添加输入框，输入后直接保存", card = "card_quick_actions")
+    val GROUP_LOCATION_EDIT = "自定义群地点"
 
     // ==================== 好友功能 ====================
 
@@ -308,6 +314,9 @@ internal object HomeRowText {
 
     @field:RowText(title = "浏览器JS接口放行", subtitle = "允许自定义域名使用JS调用QQ的mqq和内部接口，点击配置", card = "card_system")
     val WEB_JS_ALLOWLIST = "浏览器JS接口放行"
+
+    @field:RowText(title = "解除登录显示非官方应用", subtitle = "修复重签名应用授权QQ登录时提示非官方应用", card = "card_system")
+    val AUTH_SIGN_MAP = "解除登录显示非官方应用"
 
     @field:RowText(title = "拦截安全校验(谨慎开启)", subtitle = "屏蔽重打包检测、签名校验与APK版本读取（可能导致其他功能异常）", card = "card_system")
     val DISABLE_SEC_CHECK = "拦截安全校验(谨慎开启)"

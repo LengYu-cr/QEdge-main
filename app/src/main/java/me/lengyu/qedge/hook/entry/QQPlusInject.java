@@ -22,7 +22,7 @@ import me.lengyu.qedge.utils.Toasts;
  * @Author 冷雨
  * @Description QQ加号入口
  */
-@HookItemAnnotation(category = "entry", process = "All", value = "QQ加号入口")
+@HookItemAnnotation(category = "entry", process = "Main", value = "QQ加号入口")
 public class QQPlusInject extends BaseApiHookItem {
 
     public static final QQPlusInject INSTANCE = new QQPlusInject();

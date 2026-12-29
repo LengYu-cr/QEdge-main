@@ -104,7 +104,6 @@ object Parasitics {
         }.getOrNull()
         if (live != null && File(live).exists()) {
             if (live != ModulePathHolder.modulePath) {
-                LogUtils.i("Parasitics", "模块路径更新为: $live")
                 ModulePathHolder.modulePath = live
             }
             return live

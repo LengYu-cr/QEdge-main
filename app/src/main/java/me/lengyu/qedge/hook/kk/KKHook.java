@@ -416,7 +416,6 @@ public class KKHook {
                         return XposedBridge.invokeOriginalMethod(finalZ, param.thisObject, param.args);
                     }
                 });
-                LogUtils.i("hookAvatar", "hooked avatar upload -> lossless PNG");
             } finally {
                 bridge.close();
             }

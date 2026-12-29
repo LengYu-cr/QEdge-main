@@ -41,7 +41,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import me.lengyu.qedge.hook.item.FakeWalletBalance
+import me.lengyu.qedge.hook.item.showoff.FakeWalletBalance
 import me.lengyu.qedge.ui.core.adaptive.dialogWidth
 import me.lengyu.qedge.ui.core.compatibility.XposedComposeDialog
 import me.lengyu.qedge.ui.core.theme.AccentGreen

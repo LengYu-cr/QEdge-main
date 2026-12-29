@@ -339,8 +339,7 @@ class JsRuntime(private val info: PluginInfo, private val api: PluginMethod) {
     class JsConsole(private val info: PluginInfo) {
         fun log(msg: String?) {
             val text = msg ?: "null"
-            // logcat 保留(tag [QEdge]:JsPlugin-<id>)，同时写到插件自己目录的 log.txt，与 Java 插件 log() 一致
-            LogUtils.i("JsPlugin-" + info.id, text)
+            // 写到插件自己目录的 log.txt，与 Java 插件 log() 一致
             writeToPluginLog(text)
         }
 

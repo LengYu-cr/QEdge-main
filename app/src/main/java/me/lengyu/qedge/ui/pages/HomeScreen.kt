@@ -103,9 +103,11 @@ import me.lengyu.qedge.ui.pages.home.HomeImageSummaryDialog
 import me.lengyu.qedge.ui.pages.home.HomeImageRatioDialog
 import me.lengyu.qedge.ui.pages.home.HomeGlassBarSizeDialog
 import me.lengyu.qedge.ui.pages.home.HomeVoiceSpeedDialog
+import me.lengyu.qedge.ui.pages.home.HomeInputHintDialog
 import me.lengyu.qedge.ui.pages.home.HomeAiSuggestionDialog
 import me.lengyu.qedge.ui.pages.home.HomeRepeatModeDialog
 import me.lengyu.qedge.ui.pages.home.HomeWebJsAllowlistDialog
+import me.lengyu.qedge.ui.pages.home.HomeAuthSignMapDialog
 import me.lengyu.qedge.ui.pages.home.HomeIceBreakDialog
 import me.lengyu.qedge.ui.pages.home.HomeQLogRedirectDialog
 import me.lengyu.qedge.ui.pages.home.HomeCheckinImageDialog
@@ -117,13 +119,15 @@ import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.coldrain.ai.McpWindow
 import me.lengyu.qedge.plugin.view.ChatSettingLoader
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
-import me.lengyu.qedge.hook.item.LevelBoost
-import me.lengyu.qedge.hook.item.HideQmateTitleIcon
-import me.lengyu.qedge.hook.item.HideAioPet
-import me.lengyu.qedge.hook.item.GlassBottomTabBar
-import me.lengyu.qedge.hook.item.KeepAliveHook
-import me.lengyu.qedge.hook.item.DeleteFriendNotify
-import me.lengyu.qedge.hook.item.QLogRedirect
+import me.lengyu.qedge.hook.item.level.LevelBoost
+import me.lengyu.qedge.hook.item.purify.HideQmateTitleIcon
+import me.lengyu.qedge.hook.item.purify.HideAioPet
+import me.lengyu.qedge.hook.item.purify.GlassBottomTabBar
+import me.lengyu.qedge.hook.item.keepalive.KeepAliveHook
+import me.lengyu.qedge.hook.item.friend.DeleteFriendNotify
+import me.lengyu.qedge.hook.item.quick.QLogRedirect
+import me.lengyu.qedge.hook.item.system.SplitScreenScan
+import me.lengyu.qedge.hook.item.system.QQAuthSignFix
 import me.lengyu.qedge.hook.UserData
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Box as ComposeBox
@@ -282,6 +286,7 @@ fun HomeScreen(
     var showRepeatModeDialog by remember { mutableStateOf(false) }
     var reverseRepeat by remember { mutableStateOf(ModuleConfig.getBoolean("repeat_reverse_at", false)) }
     var grayTipDelete by remember { mutableStateOf(ModuleConfig.getBoolean("gray_tip_delete", false)) }
+    var groupLocationEdit by remember { mutableStateOf(ModuleConfig.getBoolean("group_location_edit", false)) }
     var friendManage by remember { mutableStateOf(ModuleConfig.getBoolean("contacts_friend_manage", false)) }
     var friendAutoAgree by remember { mutableStateOf(ModuleConfig.getBoolean("friend_auto_agree", false)) }
     var showFriendAutoAgreeDialog by remember { mutableStateOf(false) }
@@ -300,6 +305,9 @@ fun HomeScreen(
     var voiceSpeedEnabled by remember { mutableStateOf(ModuleConfig.getBoolean("voice_speed_enable", false)) }
     var voiceSpeedValue by remember { mutableStateOf(ModuleConfig.getString("voice_speed_value", "1.5")) }
     var showVoiceSpeedDialog by remember { mutableStateOf(false) }
+    var inputHintEnabled by remember { mutableStateOf(ModuleConfig.getBoolean("input_hint_enable", false)) }
+    var inputHintText by remember { mutableStateOf(ModuleConfig.getString("input_hint_text", "Type in words......")) }
+    var showInputHintDialog by remember { mutableStateOf(false) }
     var forceSpeakerEnabled by remember { mutableStateOf(ModuleConfig.getBoolean("force_speaker", false)) }
     var qlogRedirectMode by remember { mutableStateOf(ModuleConfig.getString("qlog_redirect_mode", QLogRedirect.MODE_OFF)) }
     var showQLogRedirectDialog by remember { mutableStateOf(false) }
@@ -344,6 +352,13 @@ fun HomeScreen(
     var webJsAllowlistEnabled by remember { mutableStateOf(ModuleConfig.getBoolean("web_js_allowlist_enable", false)) }
     var webJsAllowlistRules by remember { mutableStateOf(ModuleConfig.getString("web_js_allowlist_rules", "")) }
     var showWebJsAllowlistDialog by remember { mutableStateOf(false) }
+    var authSignPkgMap by remember {
+        mutableStateOf(ModuleConfig.getString(QQAuthSignFix.CONFIG_KEY, QQAuthSignFix.DEFAULT_MAP))
+    }
+    var authSignEnabled by remember {
+        mutableStateOf(ModuleConfig.getBoolean(QQAuthSignFix.CONFIG_KEY_ENABLED, true))
+    }
+    var showAuthSignMapDialog by remember { mutableStateOf(false) }
     var disableSecCheck by remember { mutableStateOf(ModuleConfig.getBoolean("disable_sec_check", false)) }
     var removeQrCodeCheck by remember { mutableStateOf(ModuleConfig.getBoolean("remove_qrcode_check", false)) }
     var skipScanWaitTime by remember { mutableStateOf(ModuleConfig.getBoolean("skip_scan_wait_time", false)) }
@@ -801,6 +816,7 @@ fun HomeScreen(
                             repeatKeepEffect = repeatKeepEffect,
                             repeatDoubleTap = repeatDoubleTap,
                             grayTipDelete = grayTipDelete,
+                            groupLocationEdit = groupLocationEdit,
                             friendManage = friendManage,
                             friendAutoAgree = friendAutoAgree,
                             deleteFriendNotify = deleteFriendNotify,
@@ -810,6 +826,8 @@ fun HomeScreen(
                             imageRatioHeight = imageRatioHeight,
                             voiceSpeedEnabled = voiceSpeedEnabled,
                             voiceSpeedValue = voiceSpeedValue,
+                            inputHintEnabled = inputHintEnabled,
+                            inputHintText = inputHintText,
                             forceSpeakerEnabled = forceSpeakerEnabled,
                             qlogRedirectMode = qlogRedirectMode,
                             imageSummaryEnabled = imageSummaryEnabled,
@@ -843,6 +861,8 @@ fun HomeScreen(
                             disableWebSecurityCheck = disableWebSecurityCheck,
                             webJsAllowlistEnabled = webJsAllowlistEnabled,
                             webJsAllowlistRules = webJsAllowlistRules,
+                            authSignPkgMap = authSignPkgMap,
+                            authSignEnabled = authSignEnabled,
                             disableSecCheck = disableSecCheck,
                             removeQrCodeCheck = removeQrCodeCheck,
                             skipScanWaitTime = skipScanWaitTime,
@@ -961,6 +981,10 @@ fun HomeScreen(
                                 grayTipDelete = it
                                 Thread { ModuleConfig.putBoolean("gray_tip_delete", it) }.start()
                             },
+                            onGroupLocationEditToggle = {
+                                groupLocationEdit = it
+                                Thread { ModuleConfig.putBoolean("group_location_edit", it) }.start()
+                            },
                             onFriendManageToggle = {
                                 friendManage = it
                                 Thread { ModuleConfig.putBoolean("contacts_friend_manage", it) }.start()
@@ -993,6 +1017,11 @@ fun HomeScreen(
                                 Thread { ModuleConfig.putBoolean("voice_speed_enable", it) }.start()
                             },
                             onVoiceSpeedConfigClick = { showVoiceSpeedDialog = true },
+                            onInputHintToggle = {
+                                inputHintEnabled = it
+                                Thread { ModuleConfig.putBoolean("input_hint_enable", it) }.start()
+                            },
+                            onInputHintConfigClick = { showInputHintDialog = true },
                             onForceSpeakerToggle = {
                                 forceSpeakerEnabled = it
                                 Thread { ModuleConfig.putBoolean("force_speaker", it) }.start()
@@ -1134,6 +1163,11 @@ fun HomeScreen(
                                 if (it) Toasts.toast("已开启，重启QQ后生效")
                             },
                             onWebJsAllowlistConfigClick = { showWebJsAllowlistDialog = true },
+                            onAuthSignPkgMapConfigClick = { showAuthSignMapDialog = true },
+                            onAuthSignEnabledToggle = {
+                                authSignEnabled = it
+                                Thread { ModuleConfig.putBoolean(QQAuthSignFix.CONFIG_KEY_ENABLED, it) }.start()
+                            },
                             onDisableSecCheckToggle = {
                                 disableSecCheck = it
                                 Thread { ModuleConfig.putBoolean("disable_sec_check", it) }.start()
@@ -1148,7 +1182,11 @@ fun HomeScreen(
                             },
                             onSplitScreenScanToggle = {
                                 splitScreenScan = it
-                                Thread { ModuleConfig.putBoolean("split_screen_scan", it) }.start()
+                                Thread {
+                                    ModuleConfig.putBoolean("split_screen_scan", it)
+                                    // 钩子不再随启动无条件安装，开启后需主动触发安装（等待宿主就绪）
+                                    SplitScreenScan.ensureHookInstalled()
+                                }.start()
                             },
                             onBypassProfileBanToggle = {
                                 bypassProfileBan = it
@@ -1509,6 +1547,16 @@ fun HomeScreen(
                 Thread { ModuleConfig.putString("voice_speed_value", v) }.start()
             }
         )
+        HomeInputHintDialog(
+            show = showInputHintDialog,
+            current = inputHintText,
+            onDismiss = { showInputHintDialog = false },
+            onConfirm = { v ->
+                inputHintText = v
+                showInputHintDialog = false
+                Thread { ModuleConfig.putString("input_hint_text", v) }.start()
+            }
+        )
 
         HomeRepeatModeDialog(
             show = showRepeatModeDialog,
@@ -1541,6 +1589,18 @@ fun HomeScreen(
                 webJsAllowlistRules = rules
                 showWebJsAllowlistDialog = false
                 Thread { ModuleConfig.putString("web_js_allowlist_rules", rules) }.start()
+            }
+        )
+
+        HomeAuthSignMapDialog(
+            show = showAuthSignMapDialog,
+            current = authSignPkgMap,
+            onDismiss = { showAuthSignMapDialog = false },
+            onConfirm = { map ->
+                authSignPkgMap = map
+                showAuthSignMapDialog = false
+                Thread { ModuleConfig.putString(QQAuthSignFix.CONFIG_KEY, map) }.start()
+                Toasts.toast("已保存并生效")
             }
         )
 

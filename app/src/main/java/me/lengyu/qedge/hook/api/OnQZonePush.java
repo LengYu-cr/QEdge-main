@@ -2,8 +2,6 @@ package me.lengyu.qedge.hook.api;
 
 import android.util.Base64;
 
-import com.tencent.qphone.base.remote.FromServiceMsg;
-
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation;
 import me.lengyu.qedge.hook.base.BaseApiHookItem;
 import me.lengyu.qedge.hook.base.Listener;
@@ -11,9 +9,9 @@ import me.lengyu.qedge.common.ModuleScope;
 import me.lengyu.qedge.utils.HookUtils;
 import me.lengyu.qedge.utils.LogUtils;
 import me.lengyu.qedge.utils.ModuleConfig;
-import me.lengyu.qedge.utils.ReflectUtils;
 import me.lengyu.qedge.utils.json.ProtoData;
-import me.lengyu.qedge.hook.item.QZoneLikeTool;
+import me.lengyu.qedge.utils.qq.HostReady;
+import me.lengyu.qedge.hook.item.qzone.QZoneLikeTool;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -36,6 +34,18 @@ public class OnQZonePush extends BaseApiHookItem<OnQZonePush.QZonePushListener> 
 
     @Override
     public void loadHook() {
+        // QZonePushApiImpl / MessageMicro / MSFServlet 在 QQ 启动期就会被用到，
+        // 等宿主运行时就绪后再挂 Hook，避免与启动流程撞车
+        ModuleScope.launchIOJava(TAG, () -> {
+            if (!HostReady.awaitReadyRetry(TAG, HostReady.DEFAULT_TIMEOUT_MS)) {
+                LogUtils.e(TAG, "interrupted, skip loadHook");
+                return;
+            }
+            installHooks();
+        });
+    }
+
+    private void installHooks() {
         try {
             Class<?> apiImplClass = null;
             try {
@@ -125,41 +135,8 @@ public class OnQZonePush extends BaseApiHookItem<OnQZonePush.QZonePushListener> 
             LogUtils.e(TAG, "hook MessageMicro.mergeFrom error: " + e.getMessage());
         }
 
-        try {
-            ClassLoader classLoader = ReflectUtils.hostClassLoader;
-            if (classLoader == null) {
-                classLoader = OnQZonePush.class.getClassLoader();
-            }
-            Class<?> msfServletClass = Class.forName("mqq.app.MSFServlet", false, classLoader);
-            Method onReceiveMethod = msfServletClass.getDeclaredMethod("onReceive", FromServiceMsg.class);
-            HookUtils.hookAfter(onReceiveMethod, param -> {
-                try {
-                    FromServiceMsg fromServiceMsg = (FromServiceMsg) param.args[0];
-                    if (fromServiceMsg == null) return;
-
-                    String cmd = fromServiceMsg.getServiceCmd();
-                    if (cmd == null) return;
-
-                    if (cmd.contains("GetFriendFeeds") || cmd.contains("feeds_reader.FeedsReader")) {
-                        try {
-                            byte[] wupBuffer = fromServiceMsg.getWupBuffer();
-                            if (wupBuffer != null && wupBuffer.length > 0) {
-                                ProtoData data = new ProtoData();
-                                data.fromBytes(wupBuffer);
-                                JSONObject json = data.toJSON();
-                                printFeedsSummary(json);
-                            }
-                        } catch (Throwable e2) {
-                        }
-                    }
-                } catch (Throwable e) {
-                    LogUtils.e(TAG, "MSF onReceive hook error: " + e.getMessage());
-                }
-            });
-        } catch (Throwable e) {
-            LogUtils.e(TAG, "hook MSFServlet.onReceive error: " + e.getMessage());
-        }
-
+        // MSFServlet.onReceive 已统一由 FromServiceMsgDispatcher 挂钩，
+        // 这里不再重复 hook（同一方法重复 hook 会触发 Pine 分发空对象崩溃）
         try {
             FromServiceMsgDispatcher.loadHook();
             FromServiceMsgDispatcher.registerListener((cmd, json, msg) -> {
@@ -167,6 +144,13 @@ public class OnQZonePush extends BaseApiHookItem<OnQZonePush.QZonePushListener> 
                     parseOlPushMsg(json);
                 } catch (Throwable e) {
                     LogUtils.e(TAG, "parse olpush error: " + e.getMessage());
+                }
+            });
+            FromServiceMsgDispatcher.registerFeedsListener((json, msg) -> {
+                try {
+                    printFeedsSummary(json);
+                } catch (Throwable e) {
+                    LogUtils.e(TAG, "parse feeds error: " + e.getMessage());
                 }
             });
         } catch (Throwable e) {

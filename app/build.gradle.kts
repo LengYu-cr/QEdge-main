@@ -22,8 +22,8 @@ android {
         applicationId = "me.lengyu.qedge"
         minSdk = 28
         targetSdk = 37
-        versionCode = 45
-        versionName = "0.4.5"
+        versionCode = 46
+        versionName = "0.4.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

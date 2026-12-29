@@ -699,6 +699,164 @@ public class ExtraTool {
         }
     }
 
+    /**
+     * 查询好友今日步数。
+     * 请求：trpc.qq_sports.user_server.CommInfo.SsoUserStep {"1":目标QQ,"2":1}
+     * 返回示例：{"1":{"1":uin,"2":步数,"3":"日行万里10282步","5":"跳转链接"},"2":{...},"3":"..."}
+     *
+     * @param uin 目标 QQ
+     * @return 返回中的 "1" 节点（2=步数、3=文案、5=跳转链接）；请求失败返回 null
+     */
+    public static JSONObject getFriendStep(String uin) {
+        if (uin == null || uin.trim().isEmpty()) {
+            LogUtils.e("ExtraTool", "getFriendStep: uin 为空");
+            return null;
+        }
+        try {
+            JSONObject packet = new JSONObject();
+            packet.put("1", Long.parseLong(uin.trim()));
+            packet.put("2", 1);
+
+            String response = fetchPacket("trpc.qq_sports.user_server.CommInfo.SsoUserStep", packet);
+            if (response == null || response.isEmpty()) {
+                LogUtils.e("ExtraTool", "getFriendStep: 请求无响应");
+                return null;
+            }
+            JSONObject step = new JSONObject(response).optJSONObject("1");
+            if (step == null) {
+                LogUtils.e("ExtraTool", "getFriendStep: 响应缺少 1，" + response);
+                return null;
+            }
+            return step;
+        } catch (Exception e) {
+            LogUtils.e("ExtraTool", "getFriendStep error: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 获取群加群链接。
+     * 请求：OidbSvcTrpcTcp.0x9409_4，
+     * 返回：{"3":0,"4":{"1":{...},"3":"{\"url\":\"https://qun.qq.com/universal-share/share?...\"}"}}
+     *
+     * @param qun 群号
+     * @return 加群链接；请求失败返回 null
+     */
+    public static String getGroupJoinLink(String qun) {
+        if (qun == null || qun.trim().isEmpty()) {
+            LogUtils.e("ExtraTool", "getGroupJoinLink: qun 为空");
+            return null;
+        }
+        String group = qun.trim();
+        try {
+            JSONObject inner1 = new JSONObject();
+            inner1.put("1", "group_info_share");
+            inner1.put("2", group);
+            inner1.put("3", "h5_group_info");
+            inner1.put("4", "");
+            inner1.put("5", 5);
+            inner1.put("6", 0);
+
+            JSONObject inner4 = new JSONObject();
+            inner4.put("1", inner1);
+
+            JSONObject packet = new JSONObject();
+            packet.put("1", 37897);
+            packet.put("2", 4);
+            packet.put("4", inner4);
+            packet.put("12", 1);
+
+            String response = fetchPacket("OidbSvcTrpcTcp.0x9409_4", packet);
+            if (response == null || response.isEmpty()) {
+                LogUtils.e("ExtraTool", "getGroupJoinLink: 请求无响应");
+                return null;
+            }
+            JSONObject resp = new JSONObject(response);
+            if (resp.optInt("3", -1) != 0) {
+                LogUtils.e("ExtraTool", "getGroupJoinLink: 返回失败，" + response);
+                return null;
+            }
+            JSONObject resp4 = resp.optJSONObject("4");
+            // 群不存在等业务错误：3 仍为 0，错误放在 4.4（如 {"1":2001,"2":"group info result not zero:72"}）
+            JSONObject err = resp4 != null ? resp4.optJSONObject("4") : null;
+            if (err != null && err.optInt("1", 0) != 0) {
+                LogUtils.e("ExtraTool", "getGroupJoinLink: 获取失败 code=" + err.optInt("1", 0)
+                        + " msg=" + err.optString("2", "") + "，" + response);
+                return null;
+            }
+            String rawJson = resp4 != null ? resp4.optString("3", "") : "";
+            if (rawJson.isEmpty()) {
+                LogUtils.e("ExtraTool", "getGroupJoinLink: 响应缺少 4.3，" + response);
+                return null;
+            }
+            String url = new JSONObject(rawJson).optString("url", "");
+            if (url.isEmpty()) {
+                LogUtils.e("ExtraTool", "getGroupJoinLink: 4.3 缺少 url，" + rawJson);
+                return null;
+            }
+            return url;
+        } catch (Exception e) {
+            LogUtils.e("ExtraTool", "getGroupJoinLink error: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 查询当前登录账号的 QQ 等级信息。
+     * 请求：OidbSvcTrpcTcp.0x99cf_1 {"1":39375,"2":1,"3":0,"4":{"1":39},"6":"android 版本"}
+     * 包体里没有 uin；4.1 是 QQ 等级占位，服务端不校验，自动按当前登录账号判断。
+     * 返回字段已转为英文：
+     * level=等级，daysToNextLevel=升下一级天数，continuousLoginDays=连续登录天数，updateTime=更新时间，
+     * registerTime=注册时间，registerDays=注册天数，friendRank=好友排名，
+     * todayGrowth=今日成长值(×10)，todayGrowthDays=今日成长天数，nickname=昵称，avatar=头像，levelDesc=等级描述
+     *
+     * @return 英文键的结果 JSONObject；请求失败返回 null
+     */
+    public static JSONObject getQQLevelInfo() {
+        try {
+            JSONObject inner4 = new JSONObject();
+            inner4.put("1", 39);
+
+            JSONObject packet = new JSONObject();
+            packet.put("1", 39375);
+            packet.put("2", 1);
+            packet.put("3", 0);
+            packet.put("4", inner4);
+            packet.put("6", "android " + HostInfo.versionName);
+
+            String response = fetchPacket("OidbSvcTrpcTcp.0x99cf_1", packet);
+            if (response == null || response.isEmpty()) {
+                LogUtils.e("ExtraTool", "getQQLevelInfo: 请求无响应");
+                return null;
+            }
+            JSONObject data = new JSONObject(response).optJSONObject("4");
+            JSONObject info = data != null ? data.optJSONObject("1") : null;
+            if (info == null) {
+                LogUtils.e("ExtraTool", "getQQLevelInfo: 响应缺少 4.1，" + response);
+                return null;
+            }
+
+            int growth = info.optInt("104");
+            JSONObject out = new JSONObject();
+            out.put("level", info.optInt("1"));               // 4.1.1 QQ 等级
+            out.put("daysToNextLevel", info.optInt("2"));     // 4.1.2 升下一级所需天数
+            out.put("continuousLoginDays", info.optInt("3")); // 4.1.3 连续登录天数
+            out.put("updateTime", info.optLong("4"));         // 4.1.4 更新时间
+            out.put("registerTime", info.optLong("100"));     // 4.1.100 注册时间
+            out.put("registerDays", info.optInt("102"));      // 4.1.102 注册天数
+            out.put("friendRank", info.optInt("103"));        // 4.1.103 好友排名
+            out.put("todayGrowth", growth);                   // 4.1.104 今日成长值（×10）
+            out.put("todayGrowthDays", growth / 10.0);        // 今日成长天数（6.0）
+            out.put("nickname", data.optString("2", ""));     // 4.2 昵称
+            out.put("avatar", data.optString("3", ""));       // 4.3 头像
+            out.put("levelDesc", data.optString("4", ""));    // 4.4 等级描述
+            return out;
+        } catch (Exception e) {
+            LogUtils.e("ExtraTool", "getQQLevelInfo error: " + e.getMessage());
+            return null;
+        }
+    }
+
     public static void groupClockIn(String qun) {
         try {
             JSONObject packet = new JSONObject();
@@ -797,7 +955,6 @@ public class ExtraTool {
             PacketHelper.sendPacket("trpc.msg.msg_svc.MsgService.SsoC2CRecallMsg", packet, new packetListener() {
                 @Override
                 public void onResult(boolean success, JSONObject json) {
-                    LogUtils.i("ExtraTool", "撤回好友消息返回: " + json);
                     if (!success || json == null) {
                         Toasts.toast("撤回消息失败");
                         return;

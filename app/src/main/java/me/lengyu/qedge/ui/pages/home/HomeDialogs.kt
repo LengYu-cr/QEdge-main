@@ -66,13 +66,14 @@ import me.lengyu.qedge.utils.apng.GifToApng
 import me.lengyu.qedge.utils.apng.VideoToApng
 import me.lengyu.qedge.utils.apng.isApngFile
 import me.lengyu.qedge.utils.qq.QQCurrentEnv
-import me.lengyu.qedge.hook.item.AutoAgreeFriend
-import me.lengyu.qedge.hook.item.DeleteFriendNotify
-import me.lengyu.qedge.hook.item.HideGroupVipBadge
-import me.lengyu.qedge.hook.item.LevelBoost
-import me.lengyu.qedge.hook.item.QLogRedirect
-import me.lengyu.qedge.hook.item.SimplifyDrawer
-import me.lengyu.qedge.hook.item.ZplanAvatarUpload
+import me.lengyu.qedge.hook.item.friend.AutoAgreeFriend
+import me.lengyu.qedge.hook.item.friend.DeleteFriendNotify
+import me.lengyu.qedge.hook.item.system.QQAuthSignFix
+import me.lengyu.qedge.hook.item.purify.HideGroupVipBadge
+import me.lengyu.qedge.hook.item.level.LevelBoost
+import me.lengyu.qedge.hook.item.quick.QLogRedirect
+import me.lengyu.qedge.hook.item.purify.SimplifyDrawer
+import me.lengyu.qedge.hook.item.profile.ZplanAvatarUpload
 import me.lengyu.qedge.hook.entry.QQSettingMeEntry
 import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.utils.HostInfo
@@ -129,6 +130,97 @@ fun HomeCommentInputDialog(
                     decorationBox = { innerTextField ->
                         if (text.isEmpty()) {
                             Text("说点什么吧...", fontSize = 14.sp, color = colors.textSecondary)
+                        }
+                        innerTextField()
+                    }
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
+                        )
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("取消", fontSize = 14.sp, color = colors.textSecondary)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AccentGreen)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onConfirm(text) }
+                        )
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("确定", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun HomeInputHintDialog(
+    show: Boolean,
+    current: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    if (!show) return
+
+    val colors = QEdgeTheme.colors
+    var text by remember(current) { mutableStateOf(current) }
+
+    GlassDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassDialogSurface(RoundedCornerShape(20.dp))
+                .padding(20.dp)
+        ) {
+            Text(
+                "自定义输入提示",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "设置聊天输入框的灰字提示语，恢复默认请填 Type in words......",
+                fontSize = 12.sp,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.textSecondary.copy(alpha = 0.08f))
+                    .padding(14.dp)
+            ) {
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    textStyle = TextStyle(fontSize = 14.sp, color = colors.textPrimary),
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                    decorationBox = { innerTextField ->
+                        if (text.isEmpty()) {
+                            Text("Type in words......", fontSize = 14.sp, color = colors.textSecondary)
                         }
                         innerTextField()
                     }
@@ -1026,6 +1118,249 @@ fun HomeWebJsAllowlistDialog(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = { onConfirm(rules) }
+                        )
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "保存",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 授权签名映射配置：左框包名、右框正版签名MD5（MT 管理器复制的 CB:D2:... 冒号格式
+ * 自动转小写去冒号并校验 32 位），添加进列表后点保存写入。
+ * 重签名 App 拉起 QQ 授权报 100044 时按映射填入对应签名。
+ */
+@Composable
+fun HomeAuthSignMapDialog(
+    show: Boolean,
+    current: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    if (!show) return
+
+    val colors = QEdgeTheme.colors
+    var entries by remember(current) {
+        mutableStateOf(
+            current.lines().mapNotNull { line ->
+                val sep = line.indexOf('=')
+                if (sep > 0) line.substring(0, sep).trim() to line.substring(sep + 1).trim() else null
+            }
+        )
+    }
+    var pkgInput by remember { mutableStateOf("") }
+    var signInput by remember { mutableStateOf("") }
+    val normalizedSign = remember(signInput) { QQAuthSignFix.normalizeSignMd5(signInput) }
+    val canAdd = pkgInput.isNotBlank() && normalizedSign != null
+
+    GlassDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassDialogSurface(RoundedCornerShape(20.dp))
+                .padding(20.dp)
+        ) {
+            Text(
+                HomeRowText.AUTH_SIGN_MAP,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "去 MT 管理器选择官方安装包，在 APK 详情的签名里复制 MD5 粘到右框" +
+                    "（支持 CB:D2:... 冒号格式，自动转小写去冒号）。" +
+                    "重签名 App 拉起 QQ 授权报 100044 时自动填入对应签名。",
+                fontSize = 12.sp,
+                color = colors.textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.textSecondary.copy(alpha = 0.08f))
+                        .padding(12.dp)
+                ) {
+                    BasicTextField(
+                        value = pkgInput,
+                        onValueChange = { pkgInput = it.trim() },
+                        textStyle = TextStyle(fontSize = 14.sp, color = colors.textPrimary),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.accentGreen),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        decorationBox = { innerTextField ->
+                            if (pkgInput.isEmpty()) {
+                                Text("包名 com.xxx", fontSize = 14.sp, color = colors.textSecondary)
+                            }
+                            innerTextField()
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.textSecondary.copy(alpha = 0.08f))
+                        .padding(12.dp)
+                ) {
+                    BasicTextField(
+                        value = signInput,
+                        onValueChange = { signInput = it },
+                        textStyle = TextStyle(fontSize = 14.sp, color = colors.textPrimary),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.accentGreen),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        decorationBox = { innerTextField ->
+                            if (signInput.isEmpty()) {
+                                Text("正版签名 MD5", fontSize = 14.sp, color = colors.textSecondary)
+                            }
+                            innerTextField()
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    when {
+                        signInput.isBlank() -> "签名支持 MT 复制的冒号格式"
+                        normalizedSign != null -> "签名格式正确（32位）"
+                        else -> "签名格式错误：需32位hex，可直接粘贴 CB:D2:... 格式"
+                    },
+                    fontSize = 12.sp,
+                    color = when {
+                        signInput.isBlank() -> colors.textSecondary
+                        normalizedSign != null -> colors.accentGreen
+                        else -> colors.accentRed
+                    }
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (canAdd) colors.accentGreen else colors.textSecondary.copy(alpha = 0.15f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = canAdd,
+                            onClick = {
+                                val pkg = pkgInput.trim()
+                                val md5 = normalizedSign ?: return@clickable
+                                entries = entries.filterNot { it.first == pkg } + (pkg to md5)
+                                pkgInput = ""
+                                signInput = ""
+                            }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "添加",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (canAdd) Color.White else colors.textSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                "已配置 ${entries.size} 条",
+                fontSize = 13.sp,
+                color = colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (entries.isEmpty()) {
+                    Text("暂无映射，添加后点保存生效", fontSize = 12.sp, color = colors.textSecondary)
+                }
+                entries.forEach { (pkg, md5) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(pkg, fontSize = 14.sp, color = colors.textPrimary)
+                            Text(
+                                md5,
+                                fontSize = 11.sp,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        androidx.compose.foundation.layout.Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { entries = entries.filterNot { it.first == pkg } }
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                "删除",
+                                fontSize = 12.sp,
+                                color = colors.accentRed
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
+                        )
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("取消", fontSize = 14.sp, color = colors.textSecondary)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.accentGreen)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                onConfirm(entries.joinToString("\n") { "${it.first}=${it.second}" })
+                            }
                         )
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
@@ -2877,12 +3212,12 @@ internal fun HomeDynamicAvatarDialog(
                 // APNG / WebP（含动态 WebP）原样上传，没法逐帧重编码，裁剪对它们无效
                 noCrop = !isGif && !isVideo && (isApng || name.endsWith(".webp"))
                 // 原样上传的文件（APNG/静态图）选完就按 5MB 上限拒绝；GIF/视频看转码后大小，上传时再校验
-                if (!isGif && !isVideo && src.length() > me.lengyu.qedge.hook.item.ZplanAvatarUpload.MAX_UPLOAD_BYTES) {
+                if (!isGif && !isVideo && src.length() > me.lengyu.qedge.hook.item.profile.ZplanAvatarUpload.MAX_UPLOAD_BYTES) {
                     throw IllegalStateException(
                         String.format("文件 %.1f MB，超过 5MB 上限，无法上传", src.length() / 1024f / 1024f)
                     )
                 }
-                if (!isGif && !isVideo && src.length() > me.lengyu.qedge.hook.item.ZplanAvatarUpload.WARN_UPLOAD_BYTES) {
+                if (!isGif && !isVideo && src.length() > me.lengyu.qedge.hook.item.profile.ZplanAvatarUpload.WARN_UPLOAD_BYTES) {
                     me.lengyu.qedge.utils.Toasts.toast(
                         String.format("文件 %.1f MB，文件较大，可能上传失败或被服务器拒绝", src.length() / 1024f / 1024f)
                     )
@@ -3167,6 +3502,9 @@ internal fun HomeZplanAvatarDialog(
     val secondary = Color(0xFF7A7A7A)
 
     var shape by remember { mutableStateOf(ZplanAvatarUpload.ZplanAvatarShape.NORMAL) }
+    var customMode by remember { mutableStateOf(false) }
+    var cpText by remember { mutableStateOf("0") }
+    var zoomText by remember { mutableStateOf("1.0") }
     var pickedUri by remember { mutableStateOf<Uri?>(null) }
     var preview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var working by remember { mutableStateOf(false) }
@@ -3179,6 +3517,13 @@ internal fun HomeZplanAvatarDialog(
 
     val launchPick = me.lengyu.qedge.ui.pages.rememberSystemFilePicker("image/*") { uri ->
         pickedUri = uri
+    }
+
+    // 自定义模式不显示右侧预览，状态文案跟着切
+    LaunchedEffect(customMode) {
+        status = if (customMode) "自定义模式不预览，填好参数点上传验证"
+        else if (preview != null) "预览效果如右图，确认后上传"
+        else "先选图预览，可在普通 / 盾牌 / 圆形之间切换"
     }
 
     // 选图后在 IO 线程解码；Error（如 OOM）也要接住，否则协程异常会直接崩
@@ -3195,7 +3540,8 @@ internal fun HomeZplanAvatarDialog(
         working = false
         result.onSuccess {
             preview = it.asImageBitmap()
-            status = "预览效果如右图，确认后上传"
+            status = if (customMode) "自定义模式不预览，填好参数点上传验证"
+            else "预览效果如右图，确认后上传"
         }.onFailure {
             me.lengyu.qedge.utils.LogUtils.e("HomeDialogs", "zplan preview decode failed: $it")
             status = "读取失败：" + (it.message ?: it.javaClass.simpleName)
@@ -3245,7 +3591,7 @@ internal fun HomeZplanAvatarDialog(
                     Text("原头像", fontSize = 11.sp, color = secondary)
                 }
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = preview != null,
+                    visible = preview != null && !customMode,
                     enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(400)) +
                         androidx.compose.animation.expandHorizontally(
                             androidx.compose.animation.core.tween(400),
@@ -3264,12 +3610,14 @@ internal fun HomeZplanAvatarDialog(
                         )
                         // 普通：上半是正方形不变，下半是直径 0.85×边长（= 普通头像大小）的圆，圆心在正方形中心
                         ZplanAvatarUpload.ZplanAvatarShape.NORMAL -> ZplanNormalShape
+                        ZplanAvatarUpload.ZplanAvatarShape.SQUARE -> androidx.compose.ui.graphics.RectangleShape
                         else -> CircleShape
                     }
                     val label = when (shape) {
                         ZplanAvatarUpload.ZplanAvatarShape.SHIELD -> "盾牌"
                         ZplanAvatarUpload.ZplanAvatarShape.CIRCLE -> "大圆"
                         ZplanAvatarUpload.ZplanAvatarShape.NORMAL -> "新头像"
+                        ZplanAvatarUpload.ZplanAvatarShape.SQUARE -> "方形"
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Spacer(modifier = Modifier.width(14.dp))
@@ -3317,33 +3665,93 @@ internal fun HomeZplanAvatarDialog(
             ) {
                 DialogSegment(
                     text = "普通",
-                    selected = shape == ZplanAvatarUpload.ZplanAvatarShape.NORMAL,
+                    selected = !customMode && shape == ZplanAvatarUpload.ZplanAvatarShape.NORMAL,
                     enabled = !working,
                     modifier = Modifier.weight(1f)
-                ) { shape = ZplanAvatarUpload.ZplanAvatarShape.NORMAL }
+                ) { customMode = false; shape = ZplanAvatarUpload.ZplanAvatarShape.NORMAL }
                 DialogSegment(
                     text = "盾牌",
-                    selected = shape == ZplanAvatarUpload.ZplanAvatarShape.SHIELD,
+                    selected = !customMode && shape == ZplanAvatarUpload.ZplanAvatarShape.SHIELD,
                     enabled = !working,
                     modifier = Modifier.weight(1f)
-                ) { shape = ZplanAvatarUpload.ZplanAvatarShape.SHIELD }
+                ) { customMode = false; shape = ZplanAvatarUpload.ZplanAvatarShape.SHIELD }
                 DialogSegment(
                     text = "圆形",
-                    selected = shape == ZplanAvatarUpload.ZplanAvatarShape.CIRCLE,
+                    selected = !customMode && shape == ZplanAvatarUpload.ZplanAvatarShape.CIRCLE,
                     enabled = !working,
                     modifier = Modifier.weight(1f)
-                ) { shape = ZplanAvatarUpload.ZplanAvatarShape.CIRCLE }
+                ) { customMode = false; shape = ZplanAvatarUpload.ZplanAvatarShape.CIRCLE }
+                DialogSegment(
+                    text = "方形",
+                    selected = !customMode && shape == ZplanAvatarUpload.ZplanAvatarShape.SQUARE,
+                    enabled = !working,
+                    modifier = Modifier.weight(1f)
+                ) { customMode = false; shape = ZplanAvatarUpload.ZplanAvatarShape.SQUARE }
+                DialogSegment(
+                    text = "自定义",
+                    selected = customMode,
+                    enabled = !working,
+                    modifier = Modifier.weight(1f)
+                ) { customMode = true }
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 when (shape) {
                     ZplanAvatarUpload.ZplanAvatarShape.SHIELD -> "上方形下圆弧，取中心约 77% 放大；边长 = 普通头像直径 ÷ 0.85"
                     ZplanAvatarUpload.ZplanAvatarShape.CIRCLE -> "完整圆形，直径 = 普通头像直径 ÷ 0.85"
+                    ZplanAvatarUpload.ZplanAvatarShape.SQUARE -> "完整正方形（clipPercent=1 实测）；边长 = 普通头像直径 ÷ 0.85"
                     ZplanAvatarUpload.ZplanAvatarShape.NORMAL -> "上半为方形、下半为普通头像大小的圆弧（直径 = 边长 × 0.85）；边长 = 普通头像直径 ÷ 0.85"
                 },
                 fontSize = 11.sp,
                 color = secondary
             )
+
+            // 自定义参数：clipPercent / zoom，输入即实时刷新预览
+            if (customMode) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("clipPercent", fontSize = 12.sp, color = secondary)
+                    BasicTextField(
+                        value = cpText,
+                        onValueChange = { v -> cpText = v.filter { c -> c.isDigit() || c == '-' }.take(4) },
+                        textStyle = TextStyle(fontSize = 14.sp, color = Color(0xFF1F1F1F)),
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                        ),
+                        modifier = Modifier
+                            .width(64.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFF2F2F7))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                    Text("zoom", fontSize = 12.sp, color = secondary)
+                    BasicTextField(
+                        value = zoomText,
+                        onValueChange = { v -> zoomText = v.filter { c -> c.isDigit() || c == '.' }.take(5) },
+                        textStyle = TextStyle(fontSize = 14.sp, color = Color(0xFF1F1F1F)),
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
+                        ),
+                        modifier = Modifier
+                            .width(64.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFF2F2F7))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "cp：1=方形（实测，0 会回落）、50=盾牌、99=圆；zoom=中心放大倍率。自定义不预览，参数是否被服务端回落需上传验证",
+                    fontSize = 11.sp,
+                    color = secondary
+                )
+            }
 
             Spacer(modifier = Modifier.height(20.dp))
             Row(
@@ -3372,7 +3780,16 @@ internal fun HomeZplanAvatarDialog(
                     filled = true,
                     enabled = pickedUri != null && preview != null && !working
                 ) {
-                    pickedUri?.let { onConfirm(it, shape) }
+                    pickedUri?.let { uri ->
+                        if (customMode) {
+                            val cp = cpText.trim().toIntOrNull() ?: 0
+                            val zoom = zoomText.trim().toFloatOrNull() ?: 1f
+                            ZplanAvatarUpload.uploadCustom(uri, zoom, cp)
+                            onDismiss()
+                        } else {
+                            onConfirm(uri, shape)
+                        }
+                    }
                 }
             }
         }

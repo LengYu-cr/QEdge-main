@@ -32,7 +32,7 @@ import me.lengyu.qedge.utils.Toasts
 import me.lengyu.qedge.utils.reflect.*
 import me.lengyu.qedge.utils.hook.hookAfter
 import me.lengyu.qedge.utils.qq.TroopTool
-import me.lengyu.qedge.hook.item.QZoneLikeTool
+import me.lengyu.qedge.hook.item.qzone.QZoneLikeTool
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.FindClass
 import org.luckypray.dexkit.query.FindMethod

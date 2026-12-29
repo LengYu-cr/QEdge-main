@@ -83,7 +83,6 @@ public class OnTroopJoinRequest extends BaseApiHookItem<OnTroopJoinRequest.Troop
                     return;
                 }
             }
-            LogUtils.e(TAG, "register kernel group listener failed: runtime service not ready");
         });
     }
 
@@ -266,7 +265,6 @@ public class OnTroopJoinRequest extends BaseApiHookItem<OnTroopJoinRequest.Troop
                 if ("onResult".equals(method.getName()) && args != null && args.length >= 2) {
                     int code = (int) args[0];
                     String msg = String.valueOf(args[1]);
-                    LogUtils.i(TAG, "operate seq=" + seq + " " + (agree ? "agree" : "refuse") + " result: code=" + code + ", msg=" + msg);
                     if (code == 0) {
                         synchronized (pending) {
                             pending.remove(seq);

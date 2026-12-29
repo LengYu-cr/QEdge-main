@@ -35,7 +35,7 @@ import org.luckypray.dexkit.query.base.BaseFinder
  */
 @HookItemAnnotation(
     category = "entry",
-    process = "All",
+    process = "Main",
     value = "TIM我的页QEdge入口",
     desc = "在TIM「我的」页底部添加 QEdge 入口，点击进入模块设置"
 )

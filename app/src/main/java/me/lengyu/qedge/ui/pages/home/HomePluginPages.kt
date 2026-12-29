@@ -100,9 +100,9 @@ import me.lengyu.qedge.utils.LogUtils
 import me.lengyu.qedge.utils.ModuleConfig
 import me.lengyu.qedge.plugin.view.ChatSettingLoader
 import me.lengyu.qedge.plugin.view.MediaPanelLoader
-import me.lengyu.qedge.hook.item.LevelBoost
-import me.lengyu.qedge.hook.item.KeepAliveHook
-import me.lengyu.qedge.hook.item.QLogRedirect
+import me.lengyu.qedge.hook.item.level.LevelBoost
+import me.lengyu.qedge.hook.item.keepalive.KeepAliveHook
+import me.lengyu.qedge.hook.item.quick.QLogRedirect
 import me.lengyu.qedge.hook.UserData
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Box as ComposeBox

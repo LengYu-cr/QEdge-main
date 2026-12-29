@@ -25,7 +25,7 @@ import me.lengyu.qedge.utils.ReflectUtils;
 import me.lengyu.qedge.utils.dexkit.DexKitCache;
 import me.lengyu.qedge.utils.dexkit.DexKitFinder;
 import me.lengyu.qedge.utils.hook.HookStatusImpl;
-import me.lengyu.qedge.hook.item.DeleteFriendNotify;
+import me.lengyu.qedge.hook.item.friend.DeleteFriendNotify;
 import me.lengyu.qedge.hook.kk.KKHook;
 import me.lengyu.qedge.hook.ifly.IFlyHook;
 import me.lengyu.qedge.hook.kugou.KuGouHook;

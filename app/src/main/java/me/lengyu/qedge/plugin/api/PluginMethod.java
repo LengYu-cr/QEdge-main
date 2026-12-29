@@ -171,6 +171,8 @@ public class PluginMethod {
                     throw new RuntimeException("loadJava 执行失败: " + path
                             + (detail.isEmpty() ? "" : "\n" + detail));
                 }
+                // 脚本热加载可能新增/移除 getMsg/getSummary，清掉发送拦截的探测缓存
+                me.lengyu.qedge.plugin.PluginCallback.invalidateMsgHookCache();
             } catch (Exception e) {
                 String message = e.getMessage();
                 throw new RuntimeException(message != null ? message : e.toString(), e);
@@ -341,7 +343,17 @@ public class PluginMethod {
     }
 
     public void sendPtt(String peerUin, String path, int chatType) {
-        runWithErrorHandle(() -> MsgTool.sendPtt(peerUin, path, chatType));
+        runWithErrorHandle(() -> {
+            // 转码/远程接口都失败时上层会拿到 null 路径——拦在边界，别让 NPE 钻进 MsgTool
+            if (path == null || path.isEmpty()) {
+                throw new RuntimeException("sendPtt 路径为空（silk 转码与远程接口均失败）");
+            }
+            java.io.File pttFile = new java.io.File(path);
+            if (!pttFile.exists() || pttFile.length() == 0) {
+                throw new RuntimeException("sendPtt 文件不存在或为空: " + path);
+            }
+            MsgTool.sendPtt(peerUin, path, chatType);
+        });
     }
 
     public void sendCard(String peerUin, String data, int chatType) {
@@ -768,78 +780,81 @@ public class PluginMethod {
         });
     }
 
-    /** MP3 转 Silk 接口：拼上 mp3 直链，返回 {"code":1,"message":"silk 文件地址"} */
-    private static final String SILK_API = "https://oiapi.net/API/Mp32Silk?url=";
+    /**
+     * 本地转码缓存版本号：转码逻辑（编码器/文件头等）变更时 +1，
+     * 旧版本缓存文件名对不上自然失效，不用手动清理。
+     */
+    private static final int SILK_CACHE_VERSION = 4;
+
+    /** 音质档位 → 采样率：1=8kHz 省流 2=16kHz 标准 3=24kHz 高清，非法值按标准 */
+    private static int silkRateOf(int quality) {
+        if (quality == 1) return 8000;
+        if (quality == 3) return 24000;
+        return 16000;
+    }
 
     /**
-     * MP3 转 Silk 语音
+     * 音频转 Silk（纯本地转码，无网络请求）：MediaExtractor + MediaCodec 系统解码器
+     * 支持的格式都能转——mp3 / m4a / aac / amr / wav / flac / ogg / 3gp 等。
      *
-     * @param mp3Url mp3 直链
+     * @param audio   本地音频文件路径
+     * @param quality 音质：1=8kHz 省流 2=16kHz 标准 3=24kHz 高清
+     * @return 本地 silk 文件绝对路径，失败返回 null
+     */
+    public String audioToSilk(String audio, int quality) {
+        return runWithErrorHandle(() -> transcodeLocal(audio, silkRateOf(quality)));
+    }
+
+    /**
+     * MP3 转 Silk（纯本地转码，无网络请求）：固定最高音质 24kHz。
+     *
+     * @param mp3Url 本地 mp3 文件路径
      * @return 本地 silk 文件绝对路径，失败返回 null
      */
     public String mp3ToSilk(String mp3Url) {
-        return runWithErrorHandle(() -> {
-            if (mp3Url == null || mp3Url.trim().isEmpty()) return null;
-            String url;
-            try {
-                url = SILK_API + java.net.URLEncoder.encode(mp3Url.trim(), "UTF-8");
-            } catch (Exception e) {
-                log("silk转换: 参数编码失败 " + e.getMessage());
-                return null;
-            }
-            String raw = HttpUtils.get(url, 15000, 120000);
-            if (raw == null) {
-                log("silk转换: 接口无响应");
-                return null;
-            }
-            String silkUrl;
-            try {
-                JSONObject o = new JSONObject(raw);
-                if (o.optInt("code", -1) != 1) {
-                    log("silk转换失败: " + o.optString("message", raw));
-                    return null;
-                }
-                silkUrl = o.optString("message", "").trim();
-            } catch (Exception e) {
-                log("silk转换: 响应不是 JSON " + raw);
-                return null;
-            }
-            if (silkUrl.isEmpty()) {
-                log("silk转换: 没有返回文件地址 " + raw);
-                return null;
-            }
-            File dir = new File(getPluginPath(), "data/voice");
-            if (!dir.exists() && !dir.mkdirs()) {
-                log("silk转换: 创建目录失败 " + dir.getAbsolutePath());
-                return null;
-            }
-            File target = new File(dir, silkFileName(silkUrl));
-            if (target.exists() && target.length() == 0) {
-                target.delete();
-            }
-            if (!target.exists() && !HttpUtils.downloadSync(silkUrl, target.getAbsolutePath())) {
-                log("silk转换: 下载失败 " + silkUrl);
-                return null;
-            }
-            if (!target.exists() || target.length() == 0) {
-                log("silk转换: 下载结果为空 " + target.getPath());
-                return null;
-            }
-            log("silk转换成功: " + target.getAbsolutePath() + " (" + target.length() + " 字节)");
-            return target.getAbsolutePath();
-        });
+        return runWithErrorHandle(() -> transcodeLocal(mp3Url, 24000));
     }
 
-    private static String silkFileName(String url) {
-        String path = url;
-        int q = path.indexOf('?');
-        if (q >= 0) path = path.substring(0, q);
-        int slash = path.lastIndexOf('/');
-        String name = (slash >= 0 ? path.substring(slash + 1) : path)
-                .replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-        if (name.isEmpty()) name = "voice_" + System.currentTimeMillis() + ".silk";
-        else if (name.indexOf('.') < 0) name = name + ".silk";
-        return name;
+    /** 本地音频 → silk：带版本号 + 采样率的缓存命中直接返回，否则调 SilkTranscoder 转码 */
+    private String transcodeLocal(String input, int rate) {
+        if (input == null || input.trim().isEmpty()) return null;
+        File local = new File(input.trim());
+        if (!local.exists() || local.length() == 0) {
+            log("silk转换: 文件不存在 " + input);
+            return null;
+        }
+        if (local.length() > 100L * 1024 * 1024) {
+            log("silk转换: 文件超过 100MB 不支持 " + input + " (" + local.length() + " 字节)");
+            me.lengyu.qedge.utils.Toasts.Toast("音频超过 100MB，不支持转 silk");
+            return null;
+        }
+        try {
+            String base = local.getName().replaceAll("\\.[^.]+$", "");
+            // 缓存名带版本号 + 采样率：转码逻辑或档位变更都自然失效，不用手动清理
+            String suffix = ".v" + SILK_CACHE_VERSION + "_" + rate + ".silk";
+            File cached = new File(local.getParentFile(), base + suffix);
+            if (cached.exists() && cached.length() > 0) {
+                log("silk本地缓存: " + cached.getAbsolutePath());
+                return cached.getAbsolutePath();
+            }
+            me.lengyu.qedge.utils.Toasts.Toast("开始转 silk：" + local.getName());
+            File silk = me.lengyu.qedge.utils.audio.SilkTranscoder.transcode(local, rate);
+            if (silk != null && silk.exists() && silk.length() > 0) {
+                // transcode 输出固定同名 .silk，重命名成版本化缓存名
+                File versioned = new File(local.getParentFile(), base + suffix);
+                String result = silk.renameTo(versioned) ? versioned.getAbsolutePath() : silk.getAbsolutePath();
+                log("silk本地转换成功: " + result + " (" + silk.length() + " 字节)");
+                me.lengyu.qedge.utils.Toasts.Toast("silk 转换完成");
+                return result;
+            }
+            log("silk本地转换失败: " + input);
+            me.lengyu.qedge.utils.Toasts.Toast("silk 转换失败");
+            return null;
+        } catch (Throwable t) {
+            log("silk本地转换异常: " + t.getMessage());
+            me.lengyu.qedge.utils.Toasts.Toast("silk 转换失败");
+            return null;
+        }
     }
 
     /** 语音合成接口：?action=list 取音色列表，?action=voice&voice_id=..&content=.. 合成语音 */
@@ -1885,6 +1900,36 @@ public class PluginMethod {
      */
     public String shareFriend(String uin) {
         return runWithErrorHandle(() -> ExtraTool.shareFriend(uin));
+    }
+
+    /**
+     * 查询好友今日步数（trpc.qq_sports.user_server.CommInfo.SsoUserStep）。
+     *
+     * @param uin 目标 QQ
+     * @return 返回中的 "1" 节点（2=步数、3=文案、5=跳转链接），失败返回 null
+     */
+    public JSONObject getFriendStep(String uin) {
+        return runWithErrorHandle(() -> ExtraTool.getFriendStep(uin));
+    }
+
+    /**
+     * 获取群加群链接（OidbSvcTrpcTcp.0x9409_4）。
+     *
+     * @param qun 群号
+     * @return 加群链接，失败返回 null
+     */
+    public String getGroupJoinLink(String qun) {
+        return runWithErrorHandle(() -> ExtraTool.getGroupJoinLink(qun));
+    }
+
+    /**
+     * 查询当前登录账号的 QQ 等级信息（OidbSvcTrpcTcp.0x99cf_1，包体无 uin）。
+     *
+     * @return 英文键的结果（level、daysToNextLevel、continuousLoginDays、updateTime、registerTime、
+     *         registerDays、friendRank、todayGrowth、todayGrowthDays、nickname、avatar、levelDesc），失败返回 null
+     */
+    public JSONObject getQQLevelInfo() {
+        return runWithErrorHandle(() -> ExtraTool.getQQLevelInfo());
     }
 
     public void uploadAvatar(String url, boolean isStatic) {

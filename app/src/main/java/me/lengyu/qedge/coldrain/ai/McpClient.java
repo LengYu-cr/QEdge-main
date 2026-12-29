@@ -430,7 +430,6 @@ public final class McpClient {
         if (!changed) return;
         saveServers(list);
         ToolLog.write("", "mcp_connect", serverKey, "连接失败，已自动停用：" + message);
-        LogUtils.i(TAG, "MCP 已自动停用: " + serverKey + " 原因=" + message);
     }
 
     private static ServerConfig findServer(String serverKey) {
@@ -480,7 +479,6 @@ public final class McpClient {
         state.cacheAt = System.currentTimeMillis();
         state.failAt = 0;
         state.lastError = "";
-        LogUtils.i(TAG, "MCP 已连接 " + config.label() + "，工具数=" + tools.size());
     }
 
     private static String uniquePrefix(ServerConfig target, List<ServerConfig> list) {

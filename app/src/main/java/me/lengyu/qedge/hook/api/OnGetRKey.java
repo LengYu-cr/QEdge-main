@@ -130,7 +130,6 @@ public class OnGetRKey extends BaseApiHookItem<Listener> {
                     LogUtils.e("OnGetRKey", "主动请求 rkey 失败 | resp=" + (json != null ? json.toString() : "null"));
                     return;
                 }
-                LogUtils.i("OnGetRKey", "主动请求 rkey 响应 | resp=" + (json != null ? json.toString() : "null"));
                 if (json != null) {
                     parseRKey(json, "active");
                 }

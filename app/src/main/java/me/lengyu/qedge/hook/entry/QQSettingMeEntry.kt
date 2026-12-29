@@ -24,7 +24,7 @@ import me.lengyu.qedge.utils.Toasts
  */
 @HookItemAnnotation(
     category = "entry",
-    process = "All",
+    process = "Main",
     value = "我的页QEdge入口",
     desc = "在QQ“我的”页菜单顶部添加 QEdge 入口，点击进入模块设置"
 )

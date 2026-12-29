@@ -3,6 +3,7 @@ package me.lengyu.qedge.utils.qq;
 import android.app.Activity;
 import android.content.Context;
 import android.os.Environment;
+import android.os.Looper;
 import com.tencent.common.app.AppInterface;
 import com.tencent.common.app.BaseApplicationImpl;
 import com.tencent.qqnt.kernel.api.IKernelService;
@@ -104,13 +105,15 @@ public class QQCurrentEnv {
         }
         // 最后才允许 MobileQQ.getMobileQQ()：它有静态初始化副作用，会抢跑 QQ 自己的
         // 初始化序列，在 :privileged_process1 等子进程里曾把进程搞崩
-        // (MonitorSocketStat NPE → FATAL)，因此只限 QQ 主进程使用
+        // (MonitorSocketStat NPE → FATAL)，因此只限 QQ 主进程使用；
+        // 且只有主线程才允许 waitAppRuntime()——后台线程调用会在该线程同步执行
+        // MobileQQ.doInit/createNewRuntime，把 AppRuntime 初始化抢跑到非主线程、打乱启动时序
         if (isQQMainProcess()) {
             try {
                 MobileQQ mobileQQ = MobileQQ.getMobileQQ();
                 if (mobileQQ != null) {
                     Object appRuntime = mobileQQ.peekAppRuntime();
-                    if (appRuntime == null) {
+                    if (appRuntime == null && Looper.myLooper() == Looper.getMainLooper()) {
                         appRuntime = mobileQQ.waitAppRuntime();
                     }
                     if (appRuntime != null) {

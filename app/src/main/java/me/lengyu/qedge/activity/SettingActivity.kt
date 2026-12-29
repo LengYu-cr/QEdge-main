@@ -474,11 +474,11 @@ class SettingActivity : ComponentActivity() {
     @OptIn(ExperimentalAnimationApi::class)
     private fun setupUI() {
         val showDeletedFriendsOnLaunch = intent.getBooleanExtra(
-            me.lengyu.qedge.hook.item.DeleteFriendNotify.EXTRA_SHOW_DELETED_FRIENDS,
+            me.lengyu.qedge.hook.item.friend.DeleteFriendNotify.EXTRA_SHOW_DELETED_FRIENDS,
             false
         )
         if (showDeletedFriendsOnLaunch) {
-            intent.removeExtra(me.lengyu.qedge.hook.item.DeleteFriendNotify.EXTRA_SHOW_DELETED_FRIENDS)
+            intent.removeExtra(me.lengyu.qedge.hook.item.friend.DeleteFriendNotify.EXTRA_SHOW_DELETED_FRIENDS)
         }
         setContent {
             // 只在首次组合时取一次插件列表：写在组合体里会被每次重组重复 addAll，
